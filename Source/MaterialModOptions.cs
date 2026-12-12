@@ -775,7 +775,7 @@ public sealed class MaterialModOptions : Oui, IMaterialAcrylicPage, IMaterialAcr
         }
         if (MaterialTextInputFocus.Pressed(Keys.Escape) || Input.MenuCancel.Pressed) {
             CancelInlineEdit();
-            return false;
+            return true;
         }
         if (MaterialTextInputFocus.Pressed(Keys.Enter)) {
             // A rejected commit keeps the field open and consumes the key.
