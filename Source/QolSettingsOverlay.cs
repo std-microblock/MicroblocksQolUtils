@@ -1232,16 +1232,16 @@ internal sealed class QolSettingsOverlay : Entity, IMaterialAcrylicPage {
     }
 
     /// <summary>
-    /// Runs one frame of the edit box; returns false when this frame's click ended the edit.
+    /// Runs one frame of the edit box; returns false only when a click outside ended the edit.
     /// </summary>
     private bool UpdateTextEdit(OverlayLayout layout) {
         if (MaterialTextInputFocus.Pressed(Keys.Escape) || Input.MenuCancel.Pressed) {
             CancelEdit();
-            return false;
+            return true;
         }
         if (MaterialTextInputFocus.Pressed(Keys.Enter)) {
             CommitEdit();
-            return false;
+            return true;
         }
         if (MaterialTouch.PressedLeftButton) {
             int index = CurrentRows.IndexOf(editingRow!);
@@ -1256,7 +1256,7 @@ internal sealed class QolSettingsOverlay : Entity, IMaterialAcrylicPage {
                         : layout.Row(index, rowScroll.Offset));
             if (index >= 0 && control.Contains(MaterialTouch.Position)) return true;
             CommitEdit();
-            return false;
+            return editingRow is not null;
         }
         return true;
     }
