@@ -1202,8 +1202,21 @@ public static class AutoRecorder {
         }
     }
 
+    /// <summary>Keeps captured sources after export when MQOL_KEEP_SOURCES is set.</summary>
+    internal static bool PreserveSources =>
+        Environment.GetEnvironmentVariable("MQOL_KEEP_SOURCES") is { Length: > 0 } value
+        && value != "0";
+
     private static void DeleteTemporaryFiles(IEnumerable<string> files) {
-        foreach (string file in files) {
+        string[] list = files as string[] ?? files.ToArray();
+        if (PreserveSources) {
+            string[] kept = list.Where(File.Exists).ToArray();
+            if (kept.Length > 0)
+                Logger.Log(LogLevel.Info, "MicroblocksQolUtils/Recorder",
+                    $"MQOL_KEEP_SOURCES: kept {kept.Length} source file(s) under {Path.GetDirectoryName(kept[0])}");
+            return;
+        }
+        foreach (string file in list) {
             try { File.Delete(file); } catch { }
         }
     }
