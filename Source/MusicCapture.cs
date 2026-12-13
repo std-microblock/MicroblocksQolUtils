@@ -36,16 +36,25 @@ internal static class MusicCapture {
         if (method is null) throw new MissingMethodException($"Music command hook {detour.Method.Name} is unavailable");
         hooks.Add(new Hook(method, detour));
     }
+    // Suppresses standalone-track capture while SetMusic/SetAltMusic starts a singleton.
+    [ThreadStatic] private static int singletonDepth;
     private delegate bool SetMusicOrig(string path, bool startPlaying, bool allowFadeOut);
     private delegate bool SetMusicHook(SetMusicOrig orig, string path, bool startPlaying, bool allowFadeOut);
     private static bool SetMusic(SetMusicOrig orig, string path, bool startPlaying, bool allowFadeOut) {
-        bool changed = orig(path, startPlaying, allowFadeOut);
+        singletonDepth++;
+        bool changed;
+        try { changed = orig(path, startPlaying, allowFadeOut); }
+        finally { singletonDepth--; }
         Observe();
         return changed;
     }
     private delegate void SetAltOrig(string path);
     private delegate void SetAltHook(SetAltOrig orig, string path);
-    private static void SetAlt(SetAltOrig orig, string path) { orig(path); Observe(); }
+    private static void SetAlt(SetAltOrig orig, string path) {
+        singletonDepth++;
+        try { orig(path); } finally { singletonDepth--; }
+        Observe();
+    }
     private delegate void SetParamOrig(string name, float value);
     private delegate void SetParamHook(SetParamOrig orig, string name, float value);
     private static void SetParam(SetParamOrig orig, string name, float value) { orig(name, value); Observe(); }
@@ -86,7 +95,10 @@ internal static class MusicCapture {
             var alternate = alt?.GetValue(null) as FMOD.Studio.EventInstance;
             string? track = current?.getRaw() == instance.getRaw() ? "main"
                 : alternate?.getRaw() == instance.getRaw() ? "alt" : null;
-            if (track is null) return;
+            if (track is null) {
+                RecordExtraMusic(instance, kind, position, paused, parameter, value);
+                return;
+            }
             CaptureMusic? previous = Snapshots.FirstOrDefault(s => s.Track == track);
             // Celeste sets e.g. the mountain music fade parameter every update, even
             // when it stays at 1. Redundant setters must not split a continuous take.
@@ -104,6 +116,30 @@ internal static class MusicCapture {
             Volatile.Write(ref snapshots, next);
             CaptureSource.PublishMusic(next, [change]);
         }
+    }
+    /// <summary>Journals music/snapshot instances outside Audio's main/alt singletons.</summary>
+    private static void RecordExtraMusic(FMOD.Studio.EventInstance instance, string kind,
+        int? position, bool? paused, string? parameter, float value) {
+        if (!instance.isValid()) return;
+        string path = Audio.GetEventName(instance) ?? "";
+        bool music = path.StartsWith("event:/music/", StringComparison.OrdinalIgnoreCase);
+        bool snapshot = path.StartsWith("snapshot:/", StringComparison.OrdinalIgnoreCase);
+        if (!music && !snapshot) return;
+        // The singleton change is recorded by Observe after the call.
+        if (music && singletonDepth > 0) return;
+        CaptureMusic change = Read("", instance, SdlFrameSource.ClockNanos());
+        change = change with {
+            Track = (music ? "music:" : "snapshot:") + change.InstanceId,
+            Kind = kind, Sequence = ++sequence
+        };
+        if (position is int seek) change = change with { TimelineMilliseconds = seek };
+        if (paused is bool pause) change = change with { Paused = pause };
+        if (parameter is not null) {
+            var parameters = change.Parameters.ToDictionary(pair => pair.Key, pair => pair.Value);
+            parameters[parameter] = value;
+            change = change with { Parameters = new ReadOnlyDictionary<string, float>(parameters) };
+        }
+        CaptureSource.PublishMusic(Snapshots, [change]);
     }
     internal static void Update() => Observe();
     internal static void Unload() { foreach (var hook in hooks) hook.Dispose(); hooks.Clear(); snapshots = []; }
