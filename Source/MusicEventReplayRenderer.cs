@@ -76,10 +76,12 @@ internal static class MusicEventReplayRenderer {
         foreach (RecordingClip clip in clips) {
             double start = clip.StartSeconds, end = start + clip.DurationSeconds;
             bool forceSync = !reconstruct || clip.BgmFollowsVideo;
+            // A short clip must not spread its seam ramp past its own end.
+            double seam = Math.Min(SeamRampSeconds, clip.DurationSeconds);
             foreach (string track in new[] { "main", "alt" }) {
                 TrackState state = tracks.GetValueOrDefault(track) ?? new();
                 Row? initial = rows.LastOrDefault(row => row.Track == track && row.Time <= start);
-                ApplyInitial(initial, state, start, output, forceSync, ref nextId, result);
+                ApplyInitial(initial, state, start, output, forceSync, seam, ref nextId, result);
                 tracks[track] = state;
             }
             foreach (Row row in rows.Where(row => row.Time > start && row.Time < end)) {
@@ -93,7 +95,7 @@ internal static class MusicEventReplayRenderer {
     }
 
     private static void ApplyInitial(Row? row, TrackState state, double sourceStart, double output,
-        bool forceSync, ref ulong nextId, List<AudioCommand> result) {
+        bool forceSync, double seamSeconds, ref ulong nextId, List<AudioCommand> result) {
         if (row is null || string.IsNullOrWhiteSpace(row.Event)
             || (row.Kind != "start" && row.PlaybackState is "STOPPED" or "STOPPING")) {
             if (state.Event.Length != 0) Stop(state, output, result);
@@ -110,7 +112,7 @@ internal static class MusicEventReplayRenderer {
             result.Add(Command(output, state.Id, state.Event, "start", state, timeline, row.Paused));
         } else {
             foreach (var pair in row.Parameters)
-                SetParameterAcrossSeam(state, output, pair.Key, pair.Value, forceSync, result);
+                SetParameterAcrossSeam(state, output, pair.Key, pair.Value, forceSync, seamSeconds, result);
             if (state.Paused != row.Paused) {
                 state.Paused = row.Paused;
                 result.Add(Command(output, state.Id, state.Event, "setPaused", state,
@@ -127,8 +129,8 @@ internal static class MusicEventReplayRenderer {
     /// Rhythm rooms and the live-mix mode stay unramped: their phase is the source's.
     /// </summary>
     private static void SetParameterAcrossSeam(TrackState state, double output,
-        string name, float value, bool forceSync, List<AudioCommand> result) {
-        if (forceSync || !state.Parameters.TryGetValue(name, out float previous)
+        string name, float value, bool forceSync, double seamSeconds, List<AudioCommand> result) {
+        if (forceSync || seamSeconds <= 0 || !state.Parameters.TryGetValue(name, out float previous)
             || Math.Abs(previous - value) < 1e-4f) {
             SetParameter(state, output, name, value, result);
             return;
@@ -137,7 +139,7 @@ internal static class MusicEventReplayRenderer {
             float sample = step == SeamRampSteps
                 ? value
                 : previous + (value - previous) * step / SeamRampSteps;
-            SetParameter(state, output + SeamRampSeconds * step / SeamRampSteps, name, sample, result);
+            SetParameter(state, output + seamSeconds * step / SeamRampSteps, name, sample, result);
         }
     }
 

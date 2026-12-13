@@ -511,6 +511,16 @@ foreach(bool deepCutscene in new[]{false,true}) {
             && command.TimestampNanos < 1_000_000_000 + (ulong)(MusicEventReplayRenderer.SeamRampSeconds * 0.8 * 1e9))
         && Math.Abs(progress.Max(command => command.Value ?? 0f) - 1f) < 1e-6,
         "the seam ramp did not reach the target value");
+    // A clip shorter than the ramp window keeps its own duration as the ramp length,
+    // so no command lands past the clip it belongs to.
+    var shortClips = new List<RecordingClip> {
+        new RecordingClip("run.mkv", 0, 1, "", 0, false, false, "a", false),
+        new RecordingClip("run.mkv", 4, 0.04, "", 0, false, false, "a", false)
+    };
+    var shortCommands = MusicEventReplayRenderer.Plan(journal, shortClips, reconstruct: true);
+    double shortEnd = 1.0 + 0.04;
+    Check(shortCommands.All(command => command.TimestampNanos <= (ulong)(shortEnd * 1e9 + 1)),
+        "a seam ramp overshot a short clip");
     // Live-mix clips keep the source value: no ramp.
     var live = new List<RecordingClip> {
         new RecordingClip("run.mkv", 0, 1, "", 0, false, true, "a", false),

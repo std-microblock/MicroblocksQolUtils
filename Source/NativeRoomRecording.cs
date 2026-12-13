@@ -57,10 +57,19 @@ internal sealed class NativeRoomRecording {
     }
 
     private void ObserveFrame(ulong timestampNanos) =>
-        freezeMarkers.Observe(timestampNanos, TimeAt(timestampNanos), () => {
+        freezeMarkers.Observe(timestampNanos, TimeAt(timestampNanos), Describe);
+
+    private static (string Room, bool RhythmSensitive, string Reason) Describe() {
+        try {
             AutoRecorder.DescribeCaptureContext(out string room, out bool rhythmSensitive, out string reason);
             return (room, rhythmSensitive, reason);
-        });
+        } catch (Exception exception) {
+            // This runs inside the capture callback: a diagnostics failure must never
+            // cost a recorded frame.
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/FreezeMarkers");
+            return ("", false, "stall");
+        }
+    }
 
     internal void CheckpointRecovery() {
         if (Environment.TickCount64 < nextCheckpoint || !checkpoint.IsCompleted) return;
