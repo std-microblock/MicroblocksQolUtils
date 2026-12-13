@@ -95,7 +95,7 @@ public static class NativeCaptureBridge {
         string bgmEventMapFile,
         Action<double>? progress = null
     ) => FinalizeRecordingAsync(clips, outputPath, encoder, bitrateKbps, fps,
-        reconstructBgm, removeFreezeFrames, bgmEventMapFile, false, progress);
+        reconstructBgm, removeFreezeFrames, bgmEventMapFile, false, null, progress);
 
     public static Task FinalizeRecordingAsync(
         IReadOnlyList<RecordingClip> clips,
@@ -107,6 +107,8 @@ public static class NativeCaptureBridge {
         bool removeFreezeFrames,
         string bgmEventMapFile,
         bool preferVideoCopy,
+        // null = legacy whole-file freeze scan (recordings without capture markers).
+        IReadOnlyList<(double Start, double End)>? freezeWindows = null,
         Action<double>? progress = null
     ) {
         EnsureAvailable();
@@ -127,6 +129,11 @@ public static class NativeCaptureBridge {
             reconstruct_bgm = reconstructBgm,
             remove_freeze_frames = removeFreezeFrames,
             prefer_video_copy = preferVideoCopy,
+            // null keeps the legacy whole-file freeze scan for older recordings.
+            freeze_markers = freezeWindows is null ? null : freezeWindows.Select(window => new {
+                start_seconds = window.Start,
+                end_seconds = window.End
+            }),
             bgm_event_map_file = string.IsNullOrWhiteSpace(bgmEventMapFile)
                 ? ""
                 : Path.GetFullPath(Environment.ExpandEnvironmentVariables(bgmEventMapFile))
@@ -438,6 +445,8 @@ public sealed class NativeCaptureSession : IDisposable {
     private ulong origin;
     private ulong keyframeRequestedAt, keyframeAcceptedAt;
     internal ulong KeyframeAcceptedAt => Volatile.Read(ref keyframeAcceptedAt);
+    /// <summary>Observer for accepted source frames; used to timestamp frozen spans.</summary>
+    internal Action<ulong>? FrameObserved;
     internal void RequestKeyframe(ulong timestamp) {
         lock (gate) {
             NativeCaptureBridge.RequestKeyframe(handle, timestamp);
@@ -530,6 +539,7 @@ public sealed class NativeCaptureSession : IDisposable {
             musicJournal?.Start(origin);
             audioEventJournal?.Start(origin);
         }
+        FrameObserved?.Invoke(frame.TimestampNanos);
         ulong requested = Volatile.Read(ref keyframeRequestedAt);
         if (requested != 0 && frame.TimestampNanos >= requested)
             Interlocked.CompareExchange(ref keyframeAcceptedAt, frame.TimestampNanos, 0);

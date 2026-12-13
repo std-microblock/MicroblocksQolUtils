@@ -3,6 +3,10 @@ using System.Text.Json;
 namespace Celeste.Mod.MicroblocksQolUtils;
 
 internal static class MusicEventReplayRenderer {
+    /// <summary>Length of the parameter ramp that bridges a cut in continuous music.</summary>
+    internal const double SeamRampSeconds = 0.12;
+    private const int SeamRampSteps = 6;
+
     private sealed record Row(double Time, string Kind, string Track, string Event,
         int Timeline, bool Paused, string PlaybackState, Dictionary<string, float> Parameters);
     private sealed class TrackState {
@@ -106,12 +110,34 @@ internal static class MusicEventReplayRenderer {
             result.Add(Command(output, state.Id, state.Event, "start", state, timeline, row.Paused));
         } else {
             foreach (var pair in row.Parameters)
-                SetParameter(state, output, pair.Key, pair.Value, result);
+                SetParameterAcrossSeam(state, output, pair.Key, pair.Value, forceSync, result);
             if (state.Paused != row.Paused) {
                 state.Paused = row.Paused;
                 result.Add(Command(output, state.Id, state.Event, "setPaused", state,
                     value: row.Paused ? 1 : 0));
             }
+        }
+    }
+
+    /// <summary>
+    /// Continues one music track across a cut. Rows that fell inside the removed
+    /// interval are not replayed, so the parameter value of this clip's start is a jump
+    /// from whatever the previous clip ended with. A short ramp there is what keeps a
+    /// cut from snapping audible layers (progress/fade/escape) in the exported mix.
+    /// Rhythm rooms and the live-mix mode stay unramped: their phase is the source's.
+    /// </summary>
+    private static void SetParameterAcrossSeam(TrackState state, double output,
+        string name, float value, bool forceSync, List<AudioCommand> result) {
+        if (forceSync || !state.Parameters.TryGetValue(name, out float previous)
+            || Math.Abs(previous - value) < 1e-4f) {
+            SetParameter(state, output, name, value, result);
+            return;
+        }
+        for (int step = 1; step <= SeamRampSteps; step++) {
+            float sample = step == SeamRampSteps
+                ? value
+                : previous + (value - previous) * step / SeamRampSteps;
+            SetParameter(state, output + SeamRampSeconds * step / SeamRampSteps, name, sample, result);
         }
     }
 

@@ -48,6 +48,30 @@ settings.BgmMode = BgmRecordingMode.CaptureGameMix;
 Call("BeginRun", level);
 Check(!State<bool>("reconstructBgm"), "explicit game-mix mode was ignored");
 
+// A room can declare itself rhythm-sensitive instead of hoping its entity names match,
+// and the level-wide flag covers hand-built rhythm systems entirely.
+var declared = Bare<LevelData>();
+declared.Name = "declared"; declared.Entities = [new EntityData { Name = "mqol/rhythm" }]; declared.Triggers = [];
+map.Levels = [normal, sensitive, triggered, declared];
+foreach (var (room, expected) in new[] { (declared, true), (normal, false) }) {
+    session.Level = room.Name;
+    Call("ObserveRoom", level);
+    Check(State<bool>("recordingRoomRhythmSensitive") == expected,
+        $"explicit rhythm marker not honoured in {room.Name}");
+    Check(State<bool>("recordingRoomBgmFollowsVideo") == expected,
+        $"explicit rhythm marker did not pin the music in {room.Name}");
+}
+session.Flags = ["mqol_rhythm"];
+session.Level = normal.Name;
+Call("ObserveRoom", level);
+Check(State<bool>("recordingRoomRhythmSensitive"), "the level-wide rhythm flag was ignored");
+session.Flags = [];
+Call("ObserveRoom", level);
+level.Session.Level = sensitive.Name;
+Call("ObserveRoom", level);
+level.Session.Level = normal.Name;
+Call("ObserveRoom", level);
+
 // Exercise actual clip creation for BOTH sinks with a deterministic stopped clock.
 // No native handle, files, hooks, Steam process or game settings are touched.
 object Recording(string path) {

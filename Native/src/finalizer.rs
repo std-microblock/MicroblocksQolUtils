@@ -27,6 +27,10 @@ pub struct FinalizePlan {
     /// Death replays can reuse the live encoder's packets instead of encoding twice.
     pub prefer_video_copy: bool,
     pub bgm_event_map_file: String,
+    /// Frozen-video windows measured while capturing. `Some` is authoritative: an
+    /// empty list means the recording simply has no frozen video. `None` keeps the
+    /// legacy whole-file scan for recordings made before the markers existed.
+    pub freeze_markers: Option<Vec<FreezeSegment>>,
 }
 
 impl Default for FinalizePlan {
@@ -41,6 +45,7 @@ impl Default for FinalizePlan {
             remove_freeze_frames: false,
             prefer_video_copy: false,
             bgm_event_map_file: String::new(),
+            freeze_markers: None,
         }
     }
 }
@@ -61,10 +66,10 @@ pub struct FinalizeClip {
     pub bgm_follows_video: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct FreezeSegment {
-    start_seconds: f64,
-    end_seconds: f64,
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct FreezeSegment {
+    pub start_seconds: f64,
+    pub end_seconds: f64,
 }
 
 const FREEZE_GAP_MULTIPLIER: f64 = 1.5;
@@ -219,7 +224,13 @@ pub fn finalize_with_progress(
 
     let source_path = Path::new(&plan.clips[0].source);
     let effective_clips = if plan.remove_freeze_frames {
-        let freezes = detect_freeze_segments(source_path, plan.fps)?;
+        // Capture-time markers are authoritative. They are attributed to the room they
+        // happened in, so a rhythm room can keep its frozen phase, and they cost no
+        // extra whole-file decode. Only older recordings fall back to the scan.
+        let freezes = match &plan.freeze_markers {
+            Some(markers) => markers.clone(),
+            None => detect_freeze_segments(source_path, plan.fps)?,
+        };
         remove_freeze_segments(&plan.clips, &freezes)
     } else {
         plan.clips.iter().map(Clone::clone).collect()
@@ -417,6 +428,9 @@ fn validate_plan(plan: &FinalizePlan) -> Result<(), FinalizeError> {
     Ok(())
 }
 
+/// Legacy fallback for recordings made before capture observed frozen spans itself.
+/// It re-decodes the whole source and cannot tell which room froze, so a rhythm room's
+/// frozen phase is cut along with everything else; new recordings carry markers.
 fn detect_freeze_segments(path: &Path, fps: u32) -> Result<Vec<FreezeSegment>, FinalizeError> {
     let mut input = format::input(path).map_err(|source| FinalizeError::OpenInput {
         path: path.to_owned(),
@@ -1013,6 +1027,38 @@ mod tests {
         assert_eq!(layout[0].fade_out_seconds, 0.0);
         assert_eq!(layout[1].fade_in_seconds, 0.0);
         assert_eq!(layout[1].output_start_seconds, 1.0);
+    }
+
+    #[test]
+    fn capture_time_freeze_markers_replace_the_whole_file_scan() {
+        // Absent markers keep the legacy scan for recordings made before capture
+        // observed them; an explicitly empty list means "nothing was frozen".
+        let legacy: FinalizePlan = serde_json::from_str("{}").unwrap();
+        assert!(legacy.freeze_markers.is_none());
+        let none: FinalizePlan = serde_json::from_str(r#"{"freeze_markers":[]}"#).unwrap();
+        assert_eq!(none.freeze_markers.as_deref(), Some(&[][..]));
+        let marked: FinalizePlan = serde_json::from_str(
+            r#"{"freeze_markers":[{"start_seconds":1.5,"end_seconds":2.25},
+                {"start_seconds":4,"end_seconds":4.5}]}"#,
+        )
+        .unwrap();
+        let markers = marked.freeze_markers.unwrap();
+        assert_eq!(markers.len(), 2);
+        assert!((markers[1].start_seconds - 4.0).abs() < 1e-9);
+        // The planner uses those windows instead of scanning, and the split still
+        // keeps the music cursor continuous inside the clip.
+        let clips = vec![FinalizeClip {
+            source: "room.mkv".to_owned(),
+            start_seconds: 0.0,
+            duration_seconds: 5.0,
+            music_event: String::new(),
+            music_timeline_milliseconds: 0,
+            seamless_from_previous: false,
+            bgm_follows_video: false,
+        }];
+        let edited = remove_freeze_segments(&clips, &markers);
+        assert_eq!(edited.len(), 3);
+        assert!((edited[1].music_timeline_milliseconds as f64 - 1_500.0).abs() < 1e-6);
     }
 
     #[test]

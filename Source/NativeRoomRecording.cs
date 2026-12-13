@@ -11,12 +11,14 @@ internal sealed class NativeRoomRecording {
     private Task checkpoint = Task.CompletedTask;
     private readonly long initialSourcePoolDrops = CaptureSource.DroppedFrames;
     private readonly long initialSourceAudioDrops = CaptureSource.DroppedAudioChunks;
+    private readonly RecordingFreezeMarkers freezeMarkers;
 
     public string Path { get; }
     public string BgmPath => Path + ".bgmchunks";
     public string MusicEventsPath => Path + ".music.jsonl";
     public string SfxEventsPath => Path + ".sfxevents";
     public string CaptureReportPath => Path + ".capture.json";
+    public string FreezeMarkersPath => RecordingFreezeMarkers.PathFor(Path);
     public bool HasAudioTap => capture.HasAudioTap;
 
     public CaptureStatistics Statistics {
@@ -35,6 +37,10 @@ internal sealed class NativeRoomRecording {
         this.capture = capture;
         Path = path;
         targetFrameRate = MicroblocksQolUtilsModule.Settings.RecordingFrameRate;
+        freezeMarkers = new RecordingFreezeMarkers(targetFrameRate);
+        // Observe every accepted source frame: a gap between two of them is the only
+        // thing that makes the recording frozen, and here the room is still known.
+        capture.FrameObserved = ObserveFrame;
         RecordingRecovery.Register(path);
     }
 
@@ -49,6 +55,12 @@ internal sealed class NativeRoomRecording {
             return lastMediaTime;
         }
     }
+
+    private void ObserveFrame(ulong timestampNanos) =>
+        freezeMarkers.Observe(timestampNanos, TimeAt(timestampNanos), () => {
+            AutoRecorder.DescribeCaptureContext(out string room, out bool rhythmSensitive, out string reason);
+            return (room, rhythmSensitive, reason);
+        });
 
     internal void CheckpointRecovery() {
         if (Environment.TickCount64 < nextCheckpoint || !checkpoint.IsCompleted) return;
@@ -116,6 +128,7 @@ internal sealed class NativeRoomRecording {
                     + $"submitted={report.SubmittedFps:F2}fps, encoder-input={report.EncoderInputFps:F2}fps; "
                     + $"nativeDrops={report.Statistics.FramesDropped}, callbackDrops={report.Delivery.DroppedFrames}, "
                     + $"sourcePoolDrops={report.SourcePoolDrops}. File: {Path}");
+                freezeMarkers.Write(Path);
                 try {
                     File.WriteAllText(CaptureReportPath, JsonSerializer.Serialize(report,
                         new JsonSerializerOptions { WriteIndented = true }));

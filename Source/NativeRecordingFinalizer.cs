@@ -17,6 +17,13 @@ internal static class NativeRecordingFinalizer {
             progress?.Invoke(0d);
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             QolSettings settings = MicroblocksQolUtilsModule.Settings;
+            // Capture-time markers replace the whole-file scan. An empty list is still
+            // authoritative: the recording simply has no frozen video to cut.
+            IReadOnlyList<(double Start, double End)>? freezeWindows = removeFreezeFrames
+                ? RecordingFreezeMarkers.ForExport(RecordingFreezeMarkers.Read(clips[0].Source), clips)
+                : null;
+            if (removeFreezeFrames && !File.Exists(RecordingFreezeMarkers.PathFor(clips[0].Source)))
+                freezeWindows = null;
             await NativeCaptureBridge.FinalizeRecordingAsync(
                 clips,
                 output,
@@ -27,6 +34,7 @@ internal static class NativeRecordingFinalizer {
                 removeFreezeFrames,
                 settings.BgmEventMapFile,
                 preferVideoCopy: preferVideoCopy,
+                freezeWindows: freezeWindows,
                 progress: value => progress?.Invoke(value * 0.99d)
             ).ConfigureAwait(false);
             await File.WriteAllTextAsync(
