@@ -493,23 +493,23 @@ foreach(bool deepCutscene in new[]{false,true}) {
         using var writer = new StreamWriter(journal);
         writer.WriteLine("{\"type\":\"header\",\"version\":1}");
         foreach (var (time, value) in rows)
-            writer.WriteLine($"{{\"type\":\"event\",\"time_nanos\":{(long)(time * 1e9)},\"kind\":\"parameter\",\"track\":\"main\",\"event\":\"event:/music/game\",\"timeline_milliseconds\":{(int)(time * 1000)},\"paused\":false,\"playback_state\":\"PLAYING\",\"parameters\":{{\"progress\":{value}}}}}");
+            writer.WriteLine($"{{\"type\":\"event\",\"time_nanos\":{(long)(time * 1e9)},\"kind\":\"parameter\",\"track\":\"main\",\"event\":\"event:/music/game\",\"timeline_milliseconds\":{(int)(time * 1000)},\"paused\":false,\"playback_state\":\"PLAYING\",\"parameters\":{{\"fade\":{value}}}}}");
         writer.WriteLine("{\"type\":\"end\",\"complete\":true}");
         return journal;
     }
-    // progress rises 0 -> 1 across the removed interval, so the cut sees 1.0 at clip 2.
+    // fade rises 0 -> 1 across the removed interval; the cut sees 1.0 at clip 2.
     Sidecar((0.0, 0f), (0.5, 0.5f), (4.0, 1f));
     var clips = new List<RecordingClip> {
         new RecordingClip("run.mkv", 0, 1, "", 0, false, false, "a", false),
         new RecordingClip("run.mkv", 4, 1, "", 0, false, false, "a", false)
     };
     var commands = MusicEventReplayRenderer.Plan(journal, clips, reconstruct: true);
-    var progress = commands.Where(command => command.Parameter == "progress" && command.Bus == "music"
+    var fade = commands.Where(command => command.Parameter == "fade" && command.Bus == "music"
         && command.TimestampNanos >= 1_000_000_000).ToList();
-    Check(progress.Count >= 3, "the cut snapped the music parameter instead of ramping it");
-    Check(progress.Any(command => command.TimestampNanos > 1_000_000_000
+    Check(fade.Count >= 3, "the cut snapped the music parameter instead of ramping it");
+    Check(fade.Any(command => command.TimestampNanos > 1_000_000_000
             && command.TimestampNanos < 1_000_000_000 + (ulong)(MusicEventReplayRenderer.SeamRampSeconds * 0.8 * 1e9))
-        && Math.Abs(progress.Max(command => command.Value ?? 0f) - 1f) < 1e-6,
+        && Math.Abs(fade.Max(command => command.Value ?? 0f) - 1f) < 1e-6,
         "the seam ramp did not reach the target value");
     // A clip shorter than the ramp window keeps its own duration as the ramp length,
     // so no command lands past the clip it belongs to.
@@ -530,8 +530,66 @@ foreach(bool deepCutscene in new[]{false,true}) {
     var liveSecond = liveCommands.Where(command => command.Operation == "start" && command.Bus == "music"
         && command.TimestampNanos >= 1_000_000_000).ToList();
     Check(liveSecond.Count == 1
-        && Math.Abs(liveSecond[0].State!.Parameters["progress"] - 1f) < 1e-6,
+        && Math.Abs(liveSecond[0].State!.Parameters["fade"] - 1f) < 1e-6,
         "the live mix must restart on the source value instead of ramping");
+}
+// A section parameter is set once and resyncs the position; never ramped.
+{
+    string directory = Path.Combine(root, "music-section");
+    Directory.CreateDirectory(directory);
+    string journal = Path.Combine(directory, "run.mkv.music.jsonl");
+    void Sections(params (double Time, int Progress)[] rows) {
+        using var writer = new StreamWriter(journal);
+        writer.WriteLine("{\"type\":\"header\",\"version\":1}");
+        foreach (var (time, progress) in rows)
+            writer.WriteLine($"{{\"type\":\"event\",\"time_nanos\":{(long)(time * 1e9)},\"kind\":\"parameter\",\"track\":\"main\",\"event\":\"event:/music/game\",\"timeline_milliseconds\":{(int)(time * 1000) + 500},\"paused\":false,\"playback_state\":\"PLAYING\",\"parameters\":{{\"progress\":{progress}}}}}");
+        writer.WriteLine("{\"type\":\"end\",\"complete\":true}");
+    }
+    Sections((0.0, 1), (0.5, 2));
+    var inside = MusicEventReplayRenderer.Plan(journal,
+        [new RecordingClip("run.mkv", 0, 1, "", 0, false, false, "a", false)], reconstruct: true);
+    var insideProgress = inside.Where(command => command.Parameter == "progress" && command.Bus == "music").ToList();
+    var insideSeek = inside.Where(command => command.Operation == "setTimelinePosition" && command.Bus == "music").ToList();
+    Check(insideSeek.Count == 1 && Math.Abs((insideSeek[0].Value ?? 0f) - 1000f) < 1e-3,
+        "an in-clip section change did not resync the captured position");
+    Check(insideProgress.Count == 1 && Math.Abs((insideProgress[0].Value ?? 0f) - 2f) < 1e-6,
+        "an in-clip section value was ramped instead of set once");
+    // Across a removed interval: the next clip start resyncs and sets it once.
+    Sections((0.0, 1), (4.0, 2));
+    var across = MusicEventReplayRenderer.Plan(journal, [
+        new RecordingClip("run.mkv", 0, 1, "", 0, false, false, "a", false),
+        new RecordingClip("run.mkv", 4, 1, "", 0, false, false, "a", false)
+    ], reconstruct: true);
+    var acrossProgress = across.Where(command => command.Parameter == "progress" && command.Bus == "music"
+        && command.TimestampNanos >= 1_000_000_000).ToList();
+    var acrossSeek = across.Where(command => command.Operation == "setTimelinePosition" && command.Bus == "music"
+        && command.TimestampNanos >= 1_000_000_000).ToList();
+    Check(acrossSeek.Count == 1 && Math.Abs((acrossSeek[0].Value ?? 0f) - 4500f) < 1e-3,
+        "a section change across a cut did not resync the captured position");
+    Check(acrossProgress.Count == 1 && Math.Abs((acrossProgress[0].Value ?? 0f) - 2f) < 1e-6,
+        "a section value across a cut was ramped instead of set once");
+}
+// Standalone music and snapshot tracks are replayed alongside main/alt.
+{
+    string directory = Path.Combine(root, "music-tracks");
+    Directory.CreateDirectory(directory);
+    string journal = Path.Combine(directory, "run.mkv.music.jsonl");
+    using (var writer = new StreamWriter(journal)) {
+        writer.WriteLine("{\"type\":\"header\",\"version\":1}");
+        void Row(string track, string path, double time) =>
+            writer.WriteLine($"{{\"type\":\"event\",\"time_nanos\":{(long)(time * 1e9)},\"kind\":\"start\",\"track\":\"{track}\",\"event\":\"{path}\",\"timeline_milliseconds\":0,\"paused\":false,\"playback_state\":\"PLAYING\",\"parameters\":{{}}}}");
+        Row("main", "event:/music/lvl3/explore", 0.0);
+        Row("music:42", "event:/music/cassette/03_resort", 0.2);
+        Row("snapshot:7", "snapshot:/music_mains_mute", 0.2);
+        writer.WriteLine("{\"type\":\"end\",\"complete\":true}");
+    }
+    var clips = new List<RecordingClip> { new("run.mkv", 0, 1, "", 0, false, false, "a", false) };
+    var starts = MusicEventReplayRenderer.Plan(journal, clips, reconstruct: true)
+        .Where(command => command.Operation == "start" && command.Bus == "music")
+        .Select(command => command.EventPath).ToHashSet();
+    Check(starts.Contains("event:/music/lvl3/explore"), "the main track was not replayed");
+    Check(starts.Contains("event:/music/cassette/03_resort"), "the standalone cassette track was not replayed");
+    Check(starts.Contains("snapshot:/music_mains_mute"), "the snapshot track was not replayed");
 }
 AutoRecorder.Unload();
 Console.WriteLine($"Recorder regression checks passed: {checks}");

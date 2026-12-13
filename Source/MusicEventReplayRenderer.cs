@@ -73,12 +73,17 @@ internal static class MusicEventReplayRenderer {
         Dictionary<string, TrackState> tracks = new(StringComparer.Ordinal);
         ulong nextId = 1_000_000;
         double output = 0;
+        // Carry every track the journal holds, including standalone music and snapshots.
+        string[] trackNames = rows.Select(row => row.Track)
+            .Concat(["main", "alt"]).Distinct().ToArray();
         foreach (RecordingClip clip in clips) {
             double start = clip.StartSeconds, end = start + clip.DurationSeconds;
-            bool forceSync = !reconstruct || clip.BgmFollowsVideo;
+            // Only main/alt follow the room phase; other tracks restart on their own rows.
+            bool clipFollowsVideo = !reconstruct || clip.BgmFollowsVideo;
             // A short clip must not spread its seam ramp past its own end.
             double seam = Math.Min(SeamRampSeconds, clip.DurationSeconds);
-            foreach (string track in new[] { "main", "alt" }) {
+            foreach (string track in trackNames) {
+                bool forceSync = clipFollowsVideo && track is "main" or "alt";
                 TrackState state = tracks.GetValueOrDefault(track) ?? new();
                 Row? initial = rows.LastOrDefault(row => row.Track == track && row.Time <= start);
                 ApplyInitial(initial, state, start, output, forceSync, seam, ref nextId, result);
@@ -111,8 +116,15 @@ internal static class MusicEventReplayRenderer {
             int timeline = row.Timeline + (row.Paused ? 0 : (int)Math.Max(0, (sourceStart - row.Time) * 1000));
             result.Add(Command(output, state.Id, state.Event, "start", state, timeline, row.Paused));
         } else {
-            foreach (var pair in row.Parameters)
-                SetParameterAcrossSeam(state, output, pair.Key, pair.Value, forceSync, seamSeconds, result);
+            // Section changes are discrete and phase-sensitive: resync instead of ramping.
+            if (SectionChanged(state, row.Parameters))
+                result.Add(Command(output, state.Id, state.Event, "setTimelinePosition", state,
+                    value: row.Timeline
+                        + (row.Paused ? 0 : (int)Math.Max(0, (sourceStart - row.Time) * 1000))));
+            foreach (var pair in row.Parameters) {
+                if (IsDiscreteParameter(pair.Key)) SetParameter(state, output, pair.Key, pair.Value, result);
+                else SetParameterAcrossSeam(state, output, pair.Key, pair.Value, forceSync, seamSeconds, result);
+            }
             if (state.Paused != row.Paused) {
                 state.Paused = row.Paused;
                 result.Add(Command(output, state.Id, state.Event, "setPaused", state,
@@ -172,10 +184,28 @@ internal static class MusicEventReplayRenderer {
                 result.Add(Command(output, state.Id, state.Event, "setTimelinePosition", state,
                     value: row.Timeline));
         } else if (row.Kind == "parameter") {
+            if (state.Event.Length != 0 && SectionChanged(state, row.Parameters))
+                result.Add(Command(output, state.Id, state.Event, "setTimelinePosition", state,
+                    value: row.Timeline));
             foreach (var pair in row.Parameters)
                 SetParameter(state, output, pair.Key, pair.Value, result);
         }
     }
+
+    /// <summary>Selects a musical arrangement; not a continuous mix value.</summary>
+    private const string SectionParameter = "progress";
+
+    private static bool IsSectionParameter(string name) =>
+        string.Equals(name, SectionParameter, StringComparison.Ordinal);
+
+    /// <summary>Beat counters and section choices must be set, not ramped.</summary>
+    private static bool IsDiscreteParameter(string name) =>
+        IsSectionParameter(name) || string.Equals(name, "sixteenth_note", StringComparison.Ordinal);
+
+    private static bool SectionChanged(TrackState state, Dictionary<string, float> parameters) =>
+        parameters.TryGetValue(SectionParameter, out float value)
+        && state.Parameters.TryGetValue(SectionParameter, out float previous)
+        && Math.Abs(previous - value) > 1e-4f;
 
     private static void SetParameter(TrackState state, double output, string name, float value,
         List<AudioCommand> result) {
