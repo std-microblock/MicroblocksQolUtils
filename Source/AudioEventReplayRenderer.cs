@@ -12,6 +12,12 @@ internal static class AudioEventReplayRenderer {
     // A stream that has not buffered within this wall-clock budget is rendered as-is
     // (e.g. a disk stall); it must never hang finalization.
     private const int MaxStreamPrimeMilliseconds = 3000;
+    // Streamed music renders at real time to keep loop/transition seams; SFX can run faster.
+    private const double MusicStreamRenderSpeed = 1.0;
+    private const double SfxStreamRenderSpeed = 2.0;
+    private const uint StreamBufferBytes = 1024 * 1024;
+    // Upper bound on total real-time waiting for streamed voices.
+    private const int MaxStreamPrimeTotalMilliseconds = 60_000;
     private sealed record ReplayVoice(FMOD.Studio.EventInstance Instance, bool FinishNaturally,
         bool Stream, bool Primed = false);
 
@@ -74,6 +80,8 @@ internal static class AudioEventReplayRenderer {
                 Check(studio.getLowLevelSystem(out FMOD.System lowLevel), "get offline low-level system");
                 Check(lowLevel.setSoftwareFormat(SampleRate, FMOD.SPEAKERMODE.STEREO, 0), "set offline format");
                 Check(lowLevel.setOutput(FMOD.OUTPUTTYPE.NOSOUND_NRT), "set offline NRT output");
+                // Best effort: a larger buffer absorbs decoder hiccups.
+                _ = lowLevel.setStreamBufferSize(StreamBufferBytes, FMOD.TIMEUNIT.RAWBYTES);
                 // Studio delays stream starts by 8192 samples (171ms) to hide buffering.
                 // PrimeStreams buffers in real time instead, so that gap would only be
                 // recorded silence, e.g. at every clip that resumes mid-song.
@@ -95,14 +103,16 @@ internal static class AudioEventReplayRenderer {
                 double end = durationSeconds + (clips is null ? MaxRenderTailSeconds : 0);
                 int index = 0;
                 long primeWaitMs = 0;
+                var wall = System.Diagnostics.Stopwatch.StartNew();
                 while (elapsed < end) {
                     while (index < commands.Count
                         && RelativeSeconds(source, commands[index].TimestampNanos) <= elapsed + 1e-9) {
                         Apply(commands[index++], studio, instances, eventIds);
                     }
-                    if (primeWaitMs < MaxStreamPrimeMilliseconds)
+                    long primeBudget = MaxStreamPrimeTotalMilliseconds - primeWaitMs;
+                    if (primeBudget > 0)
                         primeWaitMs += PrimeStreams(studio, master, capture, instances,
-                            MaxStreamPrimeMilliseconds - primeWaitMs);
+                            Math.Min(MaxStreamPrimeMilliseconds, primeBudget));
                     capture.SetTime(elapsed);
                     Check(studio.update(), "offline Studio update");
                     capture.ThrowIfFailed();
@@ -115,6 +125,11 @@ internal static class AudioEventReplayRenderer {
                         }
                     }
                     elapsed = Math.Max(elapsed + blockSeconds, capture.TimeSeconds);
+                    if (instances.Values.Any(voice => voice.Stream)) {
+                        double speed = busId == 3 ? MusicStreamRenderSpeed : SfxStreamRenderSpeed;
+                        double ahead = elapsed / speed - wall.Elapsed.TotalSeconds;
+                        if (ahead > 0) Thread.Sleep(TimeSpan.FromSeconds(Math.Min(ahead, 0.05)));
+                    }
                 }
                 foreach (var voice in instances.Values) {
                     var instance = voice.Instance;
@@ -130,7 +145,8 @@ internal static class AudioEventReplayRenderer {
                 string label = busId == 3 ? "music" : "SFX";
                 Logger.Log(LogLevel.Info, "MicroblocksQolUtils/Recorder/OfflineAudio",
                     $"Offline {label} render: {commands.Count} commands ({starts} starts), "
-                    + $"{capture.WrittenFrames} frames, peak {capture.Peak:F5}");
+                    + $"{capture.WrittenFrames} frames, peak {capture.Peak:F5}, "
+                    + $"{wall.Elapsed.TotalSeconds:F1}s wall, prime {primeWaitMs}ms");
                 if (busId != 3 && (starts == 0 || capture.Peak <= 1e-4f))
                     Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
                         $"Offline {label} track is silent ({starts} starts, peak {capture.Peak:F5}); "
@@ -146,13 +162,17 @@ internal static class AudioEventReplayRenderer {
         }
     }
 
+    /// <summary>True while a stream still needs its initial prime or is starving.</summary>
+    private static bool NeedsPrime(Dictionary<ulong, ReplayVoice> instances) =>
+        instances.Values.Any(voice => voice.Stream && (!voice.Primed || !StreamReady(voice)));
+
     /// <summary>Streamed events decode on FMOD's wall-clock stream thread while this
     /// renderer runs ~200x real time, so a fresh stream would be mixed as digital
     /// silence until it catches up. Freeze the virtual timeline (paused master, no
     /// captured frames) and give the stream real time until it is audibly ready.</summary>
     private static long PrimeStreams(FMOD.Studio.System studio, FMOD.ChannelGroup master,
         MixerCapture capture, Dictionary<ulong, ReplayVoice> instances, long budgetMilliseconds) {
-        if (!instances.Values.Any(v => v.Stream && !v.Primed)) return 0;
+        if (budgetMilliseconds <= 0 || !NeedsPrime(instances)) return 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Check(master.setPaused(true), "pause offline mix for stream priming");
         capture.Hold = true;
@@ -160,7 +180,7 @@ internal static class AudioEventReplayRenderer {
             // The first update lets Studio create the instrument channels and sounds.
             do {
                 Check(studio.update(), "offline Studio update");
-                if (instances.Values.All(v => !v.Stream || v.Primed || StreamReady(v))) break;
+                if (!NeedsPrime(instances)) break;
                 Thread.Sleep(1);
             } while (clock.ElapsedMilliseconds < budgetMilliseconds);
         } finally {
@@ -330,6 +350,13 @@ internal static class AudioEventReplayRenderer {
                         && Guid.TryParse(command.EventPath.AsSpan(7), out id))
                     ? studio.getEventByID(id, out description)
                     : studio.getEvent(command.EventPath, out description);
+                if (resolved != FMOD.RESULT.OK
+                    && command.EventPath.StartsWith("snapshot:/", StringComparison.OrdinalIgnoreCase)) {
+                    // Missing snapshot state is optional; never fail the export over it.
+                    Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
+                        $"Skipping unavailable snapshot {command.EventPath}");
+                    return;
+                }
                 Check(resolved, $"resolve replay event {command.EventPath}");
                 Check(description.createInstance(out instance), $"create replay event {command.EventPath}");
                 finishNaturally = !string.Equals(command.Bus, "music", StringComparison.OrdinalIgnoreCase)
