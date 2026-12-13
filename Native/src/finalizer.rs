@@ -651,6 +651,11 @@ impl<'a> TimelineSelection<'a> {
     }
 }
 
+/// Rounds a colliding source tick up so output PTS stays strictly increasing.
+fn monotonic_output_pts(timestamp: i64, last_pts: i64) -> i64 {
+    timestamp.max(last_pts.saturating_add(1))
+}
+
 struct TimelineOutput {
     output: format::context::Output,
     encoder: encoder::video::Encoder,
@@ -834,9 +839,7 @@ impl TimelineOutput {
     }
 
     fn send_converted(&mut self, timestamp: i64) -> Result<(), FinalizeError> {
-        if timestamp <= self.last_pts {
-            return Ok(());
-        }
+        let timestamp = monotonic_output_pts(timestamp, self.last_pts);
         self.last_pts = timestamp;
         self.converted.set_pts(Some(timestamp));
         self.encoder
@@ -947,6 +950,37 @@ mod tests {
     use std::fs::File;
     use std::io::{BufWriter, Write};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn quantized_source_ticks_do_not_drop_frames() {
+        // A 1 ms-quantized 60 fps source must not lose frames to PTS rounding.
+        let (layout_ms, clip_ms) = (38_022_i64, 49_997_i64);
+        let mut dropped_last = -1;
+        let mut dropped = 0;
+        let mut kept_last = -1;
+        let mut kept = 0;
+        let mut first = None;
+        for frame in 3000..3600 {
+            let source_ms = (frame * 1000 + 30) / 60;
+            if source_ms < clip_ms {
+                continue;
+            }
+            let output_ticks = (layout_ms + source_ms - clip_ms) as f64 * 60.0 / 1000.0;
+            let raw = output_ticks.round() as i64;
+            if raw > dropped_last {
+                dropped_last = raw;
+                dropped += 1;
+            }
+            let pts = monotonic_output_pts(raw, kept_last);
+            assert!(pts > kept_last);
+            kept_last = pts;
+            first.get_or_insert(pts);
+            kept += 1;
+        }
+        assert_eq!(kept, 600);
+        assert!(dropped < 600, "the old path must reproduce the frame loss");
+        assert!(kept_last - first.unwrap() >= 599);
+    }
 
     #[test]
     fn timeline_selection_hard_cuts_disjoint_ranges() {
