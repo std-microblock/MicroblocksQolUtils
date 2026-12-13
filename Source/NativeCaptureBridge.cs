@@ -472,7 +472,10 @@ public sealed class NativeCaptureSession : IDisposable {
         this.handle = handle;
         musicJournal = outputPath is null ? null : new MusicJournal(outputPath + ".music.jsonl");
         audioEventJournal = outputPath is null ? null : new AudioEventJournal(outputPath + ".sfxevents");
-        if (audioEventJournal is not null) AudioEventCapture.SeedListener(audioEventJournal);
+        if (audioEventJournal is not null) {
+            AudioEventCapture.SeedListener(audioEventJournal);
+            AudioEventCapture.SeedActive(audioEventJournal);
+        }
         try {
             // New recordings are fully event-only. No FMOD PCM callback is attached;
             // both SFX and music are rendered after the retained video branch is known.
