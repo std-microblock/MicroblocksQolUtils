@@ -90,6 +90,15 @@ worker 完成 owned copy 后才归还 slot。普通读写竞争不再丢音频�
 最终化时加载 Celeste 安装目录的 FMOD banks，在独立的同步 NRT Studio system 中重放 SFX 和 music 事件；
 SFX 按源视频片段裁切，music 按输出时间线连续重放，再交给 AAC 混音。临时的 `.sfxchunks` 和 `.bgmchunks` 只在最终化期间存在。
 
+流式（streamed）音乐解码发生在 FMOD 的墙钟线程上，而 NRT 渲染按块连续推进，快于解码供给时该块会被
+当作静音混出且不可回退 —— 这就是"丢一小段/夹杂音"的来源，也是流式音乐渲染速度受限的原因。
+`Offline … render` 日志因此报告：`starving N block(s) (M already primed)`（本块有流式 voice 欠载的
+块数，括号内是那些 voice 已经 prime 过、当前策略不会再救的块数）、`stream seek(s)`、`unobservable stream(s)`
+（始终没有暴露 mixer channel、因而无法 prime 的事件，只等 500ms 就不再让它占用 prime 预算）、
+`stream buffer <RESULT>`（`setStreamBufferSize` 是否被接受）、`buffer low N%`（观测到的最低
+percentbuffered）。prime 只在"新 stream / 流式 seek / 上次观测到 starving"之后重新走一遍 mixer 图，
+其余块跳过整轮 prime（一次 update + sleep），避免每块都为一个已就绪的事件付这笔钱。
+
 音乐观察器只有一份，不覆盖 FMOD 已有的 event callback。主/alt 切换在 Celeste 音乐命令边界观察；
 现有音乐实例的 start/stop/seek/pause/setParameterValue 另外 hook FMOD managed wrapper。
 按帧状态观察补充自然结束、循环、参数/播放位置变化。重复设置相同参数不切断音乐段。
