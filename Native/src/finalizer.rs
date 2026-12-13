@@ -1187,35 +1187,40 @@ mod tests {
         write_continuous_source(&source);
         write_continuous_audio(&source);
         let output = directory.path().join("joined.mp4");
-        finalize(&FinalizePlan {
-            clips: vec![
-                FinalizeClip {
-                    source: source.to_string_lossy().into_owned(),
-                    start_seconds: 0.25,
-                    duration_seconds: 0.5,
-                    music_event: String::new(),
-                    music_timeline_milliseconds: 0,
-                    seamless_from_previous: false,
-                    bgm_follows_video: false,
-                },
-                FinalizeClip {
-                    source: source.to_string_lossy().into_owned(),
-                    start_seconds: 1.5,
-                    duration_seconds: 0.5,
-                    music_event: String::new(),
-                    music_timeline_milliseconds: 0,
-                    seamless_from_previous: false,
-                    bgm_follows_video: false,
-                },
-            ],
-            output_path: output.to_string_lossy().into_owned(),
-            encoder: "libopenh264".to_owned(),
-            // The discontinuous replay must fall back to the existing exact edit.
-            prefer_video_copy: true,
-            bitrate_kbps: 1_000,
-            fps: 30,
-            ..FinalizePlan::default()
-        })
+        finalize_with_progress(
+            &FinalizePlan {
+                clips: vec![
+                    FinalizeClip {
+                        source: source.to_string_lossy().into_owned(),
+                        start_seconds: 0.25,
+                        duration_seconds: 0.5,
+                        music_event: String::new(),
+                        music_timeline_milliseconds: 0,
+                        seamless_from_previous: false,
+                        bgm_follows_video: false,
+                    },
+                    FinalizeClip {
+                        source: source.to_string_lossy().into_owned(),
+                        start_seconds: 1.5,
+                        duration_seconds: 0.5,
+                        music_event: String::new(),
+                        music_timeline_milliseconds: 0,
+                        seamless_from_previous: false,
+                        bgm_follows_video: false,
+                    },
+                ],
+                output_path: output.to_string_lossy().into_owned(),
+                encoder: "libopenh264".to_owned(),
+                // The discontinuous replay must fall back to the existing exact edit.
+                prefer_video_copy: true,
+                bitrate_kbps: 1_000,
+                fps: 30,
+                ..FinalizePlan::default()
+            },
+            |_| {},
+            None,
+            std::ptr::null_mut(),
+        )
         .unwrap();
         assert!(fs::metadata(&output).unwrap().len() > 1_000);
         let mut joined = format::input(&output).unwrap();
@@ -1321,13 +1326,18 @@ mod tests {
             .map(|(_, bytes)| bytes)
             .collect();
         let output = directory.path().join("with-audio.mp4");
-        finalize(&FinalizePlan {
-            clips: clips.clone(),
-            output_path: output.to_string_lossy().into_owned(),
-            prefer_video_copy: true,
-            fps: 30,
-            ..FinalizePlan::default()
-        })
+        finalize_with_progress(
+            &FinalizePlan {
+                clips: clips.clone(),
+                output_path: output.to_string_lossy().into_owned(),
+                prefer_video_copy: true,
+                fps: 30,
+                ..FinalizePlan::default()
+            },
+            |_| {},
+            None,
+            std::ptr::null_mut(),
+        )
         .unwrap();
         let actual: Vec<_> = encoded_samples(&output)
             .into_iter()
