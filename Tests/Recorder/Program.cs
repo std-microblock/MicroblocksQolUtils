@@ -591,5 +591,13 @@ foreach(bool deepCutscene in new[]{false,true}) {
     Check(starts.Contains("event:/music/cassette/03_resort"), "the standalone cassette track was not replayed");
     Check(starts.Contains("snapshot:/music_mains_mute"), "the snapshot track was not replayed");
 }
+// A stopped instance releases its track id so a reused native pointer starts a new one.
+{
+    MusicTrackIds.Reset();
+    ulong live = MusicTrackIds.For(0xABC, stop: false);
+    Check(MusicTrackIds.For(0xABC, stop: false) == live, "a live instance changed track id");
+    Check(MusicTrackIds.For(0xABC, stop: true) == live, "a stop used a different track id");
+    Check(MusicTrackIds.For(0xABC, stop: false) != live, "a reused instance pointer shared the stopped track id");
+}
 AutoRecorder.Unload();
 Console.WriteLine($"Recorder regression checks passed: {checks}");

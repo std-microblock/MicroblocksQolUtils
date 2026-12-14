@@ -18,7 +18,7 @@ internal static class MusicCapture {
     internal static CaptureMusic[] Snapshots => Volatile.Read(ref snapshots);
 
     internal static void Load() {
-        snapshots = []; sequence = 0; Failure = null;
+        snapshots = []; sequence = 0; Failure = null; MusicTrackIds.Reset();
         try {
             // Hook the command boundary as well as polling so a switch away and back in one
             // Engine update is not mistaken for uninterrupted playback of the same song.
@@ -129,7 +129,8 @@ internal static class MusicCapture {
         if (music && singletonDepth > 0) return;
         CaptureMusic change = Read("", instance, SdlFrameSource.ClockNanos());
         change = change with {
-            Track = (music ? "music:" : "snapshot:") + change.InstanceId,
+            Track = (music ? "music:" : "snapshot:")
+                + MusicTrackIds.For(change.InstanceId, kind.StartsWith("stop", StringComparison.Ordinal)),
             Kind = kind, Sequence = ++sequence
         };
         if (position is int seek) change = change with { TimelineMilliseconds = seek };
@@ -142,7 +143,7 @@ internal static class MusicCapture {
         CaptureSource.PublishMusic(Snapshots, [change]);
     }
     internal static void Update() => Observe();
-    internal static void Unload() { foreach (var hook in hooks) hook.Dispose(); hooks.Clear(); snapshots = []; }
+    internal static void Unload() { foreach (var hook in hooks) hook.Dispose(); hooks.Clear(); snapshots = []; MusicTrackIds.Reset(); }
 
     private static void Observe() {
         lock (observationGate) ObserveLocked();
