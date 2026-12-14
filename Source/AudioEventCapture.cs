@@ -211,7 +211,8 @@ internal static class AudioEventCapture {
                 if (!entry.Instance.isValid()) continue;
                 if (entry.Instance.getPlaybackState(out var state) != FMOD.RESULT.OK) continue;
                 if (state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;
-                journal.Accept(entry.Command);
+                // Seeded loops were already playing before the origin, so they belong at 0.
+                journal.Accept(entry.Command with { TimestampNanos = 0 });
             }
         }
     }
