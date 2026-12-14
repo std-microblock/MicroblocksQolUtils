@@ -31,8 +31,6 @@ internal static class AudioEventReplayRenderer {
     private struct StreamProbe {
         internal StreamState State;
         internal bool Starving;
-        /// <summary>Lowest percentbuffered of this voice's sounds; negative when unseen.</summary>
-        internal int BufferedPercent;
     }
 
     /// <summary>Streamed-voice observations for one offline render. Diagnostics only:
@@ -48,10 +46,9 @@ internal static class AudioEventReplayRenderer {
         internal int Seeks;
         /// <summary>Streamed events that never exposed a channel and left stream priming.</summary>
         internal int OpaqueStreams;
-        /// <summary>How many times a prime round gave up on an unready stream.</summary>
-        internal int ForcedPrimes;
-        /// <summary>Lowest percentbuffered any streaming sound reported; negative = unseen.</summary>
-        internal int MinBufferedPercent = -1;
+        /// <summary>Set once a prime round actually times out; keeps the warning from
+        /// repeating for every later stream that primes normally.</summary>
+        internal bool PrimeTimeoutWarned;
         /// <summary>Set by a new stream, a seek or a starving observation. Priming only
         /// re-walks the mixer graph while this is set: one walk is cheap, but the prime
         /// round around it costs a full update plus a sleep, once per output block.</summary>
@@ -201,8 +198,7 @@ internal static class AudioEventReplayRenderer {
                     + $"starving {watch.StarvingBlocks} block(s) "
                     + $"({watch.StarvingWhilePrimedBlocks} already primed), "
                     + $"{watch.Seeks} stream seek(s), {watch.OpaqueStreams} unobservable stream(s), "
-                    + $"stream buffer {streamBufferResult}, buffer low "
-                    + (watch.MinBufferedPercent < 0 ? "n/a" : watch.MinBufferedPercent + "%"));
+                    + $"stream buffer {streamBufferResult}");
                 if (watch.StarvingBlocks > 0)
                     Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
                         $"Offline {label} mixed {watch.StarvingBlocks} block(s) while a streamed event "
@@ -231,7 +227,6 @@ internal static class AudioEventReplayRenderer {
         foreach (var (id, voice) in instances.ToArray()) {
             if (!voice.Stream || voice.Primed) continue;
             StreamProbe probe = ProbeStream(voice);
-            RecordBuffer(probe, watch);
             switch (probe.State) {
                 case StreamState.Ready:
                     break;
@@ -274,36 +269,42 @@ internal static class AudioEventReplayRenderer {
         StreamWatch watch, long nowMs) {
         if (budgetMilliseconds <= 0 || !NeedsPrime(instances, watch, nowMs)) return 0;
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool timedOut = true;
         Check(master.setPaused(true), "pause offline mix for stream priming");
         capture.Hold = true;
         try {
             // The first update lets Studio create the instrument channels and sounds.
             do {
                 Check(studio.update(), "offline Studio update");
-                if (!NeedsPrime(instances, watch, nowMs + clock.ElapsedMilliseconds)) break;
+                if (!NeedsPrime(instances, watch, nowMs + clock.ElapsedMilliseconds)) {
+                    timedOut = false;
+                    break;
+                }
                 Thread.Sleep(1);
             } while (clock.ElapsedMilliseconds < budgetMilliseconds);
         } finally {
             capture.Hold = false;
             _ = master.setPaused(false);
         }
-        MarkPrimed(instances, watch);
+        MarkPrimed(instances, watch, timedOut);
         watch.Scan = false;
         return clock.ElapsedMilliseconds;
     }
 
-    private static void MarkPrimed(Dictionary<ulong, ReplayVoice> instances, StreamWatch watch) {
+    private static void MarkPrimed(Dictionary<ulong, ReplayVoice> instances, StreamWatch watch,
+        bool timedOut) {
         int forced = 0;
         foreach (var (id, voice) in instances.ToArray())
             if (voice.Stream && !voice.Primed) {
                 instances[id] = voice with { Primed = true };
                 forced++;
             }
-        if (forced == 0) return;
-        watch.ForcedPrimes += forced;
-        if (watch.ForcedPrimes == forced)
-            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
-                $"Stream prime ran out of budget on {forced} streamed event(s); they render as-is");
+        // Streams that became ready are marked silently; only a round that actually ran
+        // out of time is a budget problem worth reporting.
+        if (forced == 0 || !timedOut || watch.PrimeTimeoutWarned) return;
+        watch.PrimeTimeoutWarned = true;
+        Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
+            $"Stream priming timed out on {forced} streamed event(s); they render as-is");
     }
 
     /// <summary>Counts output blocks mixed while a streamed voice was starving. Those
@@ -313,7 +314,6 @@ internal static class AudioEventReplayRenderer {
         foreach (var voice in instances.Values) {
             if (!voice.Stream) continue;
             StreamProbe probe = ProbeStream(voice);
-            RecordBuffer(probe, watch);
             if (!probe.Starving) continue;
             starving = true;
             if (voice.Primed) primed = true;
@@ -324,17 +324,11 @@ internal static class AudioEventReplayRenderer {
         if (primed) watch.StarvingWhilePrimedBlocks++;
     }
 
-    private static void RecordBuffer(StreamProbe probe, StreamWatch watch) {
-        if (probe.BufferedPercent < 0) return;
-        if (watch.MinBufferedPercent < 0 || probe.BufferedPercent < watch.MinBufferedPercent)
-            watch.MinBufferedPercent = probe.BufferedPercent;
-    }
-
     private static string Describe(ReplayVoice voice) =>
         voice.Path.Length > 0 ? voice.Path : $"instance {voice.Instance}";
 
     private static StreamProbe ProbeStream(ReplayVoice voice) {
-        StreamProbe probe = new() { State = StreamState.Ready, BufferedPercent = -1 };
+        StreamProbe probe = new() { State = StreamState.Ready };
         if (!voice.Instance.isValid()) return probe;
         if (voice.Instance.getPlaybackState(out var state) != FMOD.RESULT.OK) return probe;
         if (state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) return probe;
@@ -359,17 +353,8 @@ internal static class AudioEventReplayRenderer {
                 if (group.getChannel(i, out var channel) != FMOD.RESULT.OK || !channel.isValid()) continue;
                 if (channel.getCurrentSound(out var sound) != FMOD.RESULT.OK || !sound.isValid()) continue;
                 channels++;
-                // The second out value is percentbuffered, i.e. FMOD does expose how full a
-                // stream's buffer is; a later adaptive throttle can steer on it instead of
-                // guessing from the starving flag alone.
-                if (sound.getOpenState(out var open, out var buffered, out bool starving, out _)
+                if (sound.getOpenState(out var open, out _, out bool starving, out _)
                     != FMOD.RESULT.OK) continue;
-                // `out var` keeps this independent of the wrapper's exact width for
-                // percentbuffered; only 0..100 is meaningful.
-                long percent = buffered;
-                if (percent is >= 0 and <= 100)
-                    probe.BufferedPercent = probe.BufferedPercent < 0
-                        ? (int)percent : Math.Min(probe.BufferedPercent, (int)percent);
                 if (starving) {
                     probe.Starving = true;
                     probe.State = StreamState.Unready;
