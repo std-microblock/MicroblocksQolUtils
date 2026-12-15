@@ -90,14 +90,25 @@ worker 完成 owned copy 后才归还 slot。普通读写竞争不再丢音频�
 最终化时加载 Celeste 安装目录的 FMOD banks，在独立的同步 NRT Studio system 中重放 SFX 和 music 事件；
 SFX 按源视频片段裁切，music 按输出时间线连续重放，再交给 AAC 混音。临时的 `.sfxchunks` 和 `.bgmchunks` 只在最终化期间存在。
 
-流式（streamed）音乐解码发生在 FMOD 的墙钟线程上，而 NRT 渲染按块连续推进，快于解码供给时该块会被
-当作静音混出且不可回退 —— 这就是"丢一小段/夹杂音"的来源，也是流式音乐渲染速度受限的原因。
-`Offline … render` 日志因此报告：`starving N block(s) (M already primed)`（本块有流式 voice 欠载的
-块数，括号内是那些 voice 已经 prime 过、当前策略不会再救的块数）、`stream seek(s)`、`unobservable stream(s)`
-（始终没有暴露 mixer channel、因而无法 prime 的事件，只等 500ms 就不再让它占用 prime 预算）、
-`stream buffer <RESULT>`（`setStreamBufferSize` 是否被接受）、`buffer low N%`（观测到的最低
-percentbuffered）。prime 只在"新 stream / 流式 seek / 上次观测到 starving"之后重新走一遍 mixer 图，
-其余块跳过整轮 prime（一次 update + sleep），避免每块都为一个已就绪的事件付这笔钱。
+流式（streamed）音乐在 FMOD 的墙钟线程上预读/解码，而 NRT 渲染按块连续推进、快于墙钟。实测
+（本机 macOS，`04_cliffside` 300 s、`lvl3/explore` 40 s）远快于实时渲染时仅有的两个丢音点是**循环回卷**
+和**流式 seek**：FMOD 在循环点前预建下一轮通道、在回卷处交叉过渡，两步都需要墙钟时间；赶不上时该块已被
+当静音混出，而且此时 `getOpenState` 的 `starving` 仍为 false —— 所以它不能当欠载计数器，日志里
+`starving 0` 也可能有听得到的空段。
+
+因此渲染不再整段锁成 1x，而是在这两个边界暂停虚拟时间线几毫秒（`PauseForStreamData`：master 暂停 +
+采集 Hold + 循环 update，墙钟约 5 ms，其余时间全速）：
+- `NeedsLoopPrime`：流式 voice 的 event 时间线接近事件长度（`getLength`），或某个 channel 的位置接近其
+  sound 的循环区间末端（`getLoopPoints`，提前 50 ms）→ 先让流线程补数据再混下一块；
+- `watch.Seeks` 增加（流式 `setTimelinePosition` 之后）→ 同样暂停 5 ms。
+实测：事件级循环与 sound 级循环两种事件 40–300 s 的输出与 1x 逐样点一致；seek 后不再有静音段。
+
+`Offline … render` 日志报告：`starving N block(s) (M already primed)`（`getOpenState` 的 starving 观察，
+对循环/seek 欠载是盲的）、`stream seek(s)`、`unobservable stream(s)`（始终没有暴露 mixer channel、因而
+无法 prime 的事件，只等 500 ms 就不再让它占用 prime 预算）、`loop prime(s)` / `seek prime(s)`（上面两项
+暂停的次数）、`stream buffer <RESULT>`（`setStreamBufferSize` 是否被接受）。初始与 seek 的 prime 仍走
+`PrimeStreams`（只在"新 stream / 流式 seek / 上次观测到 starving"后重新走 mixer 图），其余块跳过整轮
+prime（一次 update + sleep）。
 
 音乐观察器只有一份，不覆盖 FMOD 已有的 event callback。主/alt 切换在 Celeste 音乐命令边界观察；
 现有音乐实例的 start/stop/seek/pause/setParameterValue 另外 hook FMOD managed wrapper。
