@@ -68,6 +68,7 @@ internal static class AudioReplayTests {
             "Missing music event was reported as success");
         TestStreamPrime(studio, output);
         TestStreamSeams(studio, output);
+        TestLongStream(studio, output);
         TestModBank(studio, output);
         TestSfx(studio, output);
     }
@@ -129,6 +130,26 @@ internal static class AudioReplayTests {
         double seekSilence = LongestSilence(ReadSamples(seekSidecar), 0.2, 11.9);
         Console.WriteLine($"Streamed seek longest silence: {seekSilence * 1000:F1}ms");
         Check(seekSilence < 0.02, $"Streamed seek mixed {seekSilence:F3}s of silence");
+    }
+
+    private static void TestLongStream(FMOD.Studio.System studio, string output) {
+        // A 23 s streamed sound whose event timeline loops every ~2 s without restarting
+        // the sound: the render must keep giving the stream thread wall time.
+        const string waterfall = "event:/env/local/waterfall_small_main";
+        Ok(studio.getEvent(waterfall, out var description));
+        Ok(description.isStream(out bool stream)); Check(stream, "Test long stream is not streamed");
+        string journalPath = Path.Combine(output, "long-stream.sfxevents");
+        using (var journal = new AudioEventJournal(journalPath)) {
+            journal.Start(0);
+            journal.Accept(new(0, 1, waterfall, "start", Bus: "sfx"));
+            journal.Finish(true);
+        }
+        string sidecar = Path.Combine(output, "long-stream.sfxchunks");
+        RecordingClip[] clip = [new("run.mkv", 0, 9, "", 0)];
+        Check(AudioEventReplayRenderer.RenderToSidecar(journalPath, sidecar, clip), "Long stream render failed");
+        double silence = LongestSilence(ReadSamples(sidecar), 0.2, 8.9);
+        Console.WriteLine($"Long streamed sound longest silence: {silence * 1000:F1}ms");
+        Check(silence < 0.02, $"Long streamed sound mixed {silence:F3}s of silence");
     }
 
     /// <summary>Longest run of digital silence inside [from, to), in seconds.</summary>

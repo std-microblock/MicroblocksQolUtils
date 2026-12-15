@@ -96,17 +96,20 @@ SFX 按源视频片段裁切，music 按输出时间线连续重放，再交给 
 当静音混出，而且此时 `getOpenState` 的 `starving` 仍为 false —— 所以它不能当欠载计数器，日志里
 `starving 0` 也可能有听得到的空段。
 
-因此渲染不再整段锁成 1x，而是在这两个边界暂停虚拟时间线几毫秒（`PauseForStreamData`：master 暂停 +
-采集 Hold + 循环 update，墙钟约 5 ms，其余时间全速）：
-- `NeedsLoopPrime`：流式 voice 的 event 时间线接近事件长度（`getLength`），或某个 channel 的位置接近其
-  sound 的循环区间末端（`getLoopPoints`，提前 50 ms）→ 先让流线程补数据再混下一块；
-- `watch.Seeks` 增加（流式 `setTimelinePosition` 之后）→ 同样暂停 5 ms。
+因此渲染不再整段锁成 1x，而是在循环/seek 边界以及周期性暂停虚拟时间线（`PauseForStreamData`：只
+sleep 墙钟、不调用 `studio.update()`，否则会在混音暂停时消耗流缓冲，其余时间全速）：
+- `NeedsLoopPrime`：流式 voice 的 event 时间线接近事件长度（`getLength`）、接近从首次回卷学到的真实
+  loop 终点（事件可能在 `getLength` 之前回卷），或某个 channel 的位置接近其 sound 的循环区间末端
+  （`getLoopPoints`，提前 50 ms）→ 先让流线程补数据再混下一块；
+- `watch.Seeks` 增加（流式 `setTimelinePosition` 之后）→ 同样暂停 5 ms；
+- 没有 loop 点的长流也会耗尽缓冲区，因此只要有流式 voice 在播放，每 1 s 虚拟时间暂停（music 10 ms、
+  SFX 150 ms）兜底；SFX 新流启动后先按 1x 实时跑 1 s，让开头的淡入按原速播放并填充缓冲。
 实测：事件级循环与 sound 级循环两种事件 40–300 s 的输出与 1x 逐样点一致；seek 后不再有静音段。
 
 `Offline … render` 日志报告：`starving N block(s) (M already primed)`（`getOpenState` 的 starving 观察，
 对循环/seek 欠载是盲的）、`stream seek(s)`、`unobservable stream(s)`（始终没有暴露 mixer channel、因而
-无法 prime 的事件，只等 500 ms 就不再让它占用 prime 预算）、`loop prime(s)` / `seek prime(s)`（上面两项
-暂停的次数）、`stream buffer <RESULT>`（`setStreamBufferSize` 是否被接受）。初始与 seek 的 prime 仍走
+无法 prime 的事件，只等 500 ms 就不再让它占用 prime 预算）、`loop prime(s)` / `seek prime(s)` /
+`periodic prime(s)`（上面三项暂停的次数）、`stream buffer <RESULT>`（`setStreamBufferSize` 是否被接受）。初始与 seek 的 prime 仍走
 `PrimeStreams`（只在"新 stream / 流式 seek / 上次观测到 starving"后重新走 mixer 图），其余块跳过整轮
 prime（一次 update + sleep）。
 
