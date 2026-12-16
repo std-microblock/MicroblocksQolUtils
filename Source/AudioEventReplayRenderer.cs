@@ -386,13 +386,20 @@ internal static class AudioEventReplayRenderer {
     private static void ObserveStreams(Dictionary<ulong, ReplayVoice> instances, StreamWatch watch) {
         bool starving = false, primed = false, near = false;
         double leadMs = LoopPrimeLeadSeconds * 1000d;
-        foreach (var voice in instances.Values) {
+        foreach (var (voiceId, voice) in instances.ToArray()) {
             if (!voice.Stream) continue;
             StreamProbe probe = ProbeStream(voice);
             if (probe.Starving) {
                 starving = true;
                 if (voice.Primed) primed = true;
                 else watch.Scan = true;
+            } else if (probe.State == StreamState.Unready && voice.Primed) {
+                // A fresh stream can report Ready for one probe and drop back while FMOD is
+                // still opening it (getOpenState goes back to SETPOSITION after the first
+                // mixed block). A prime round that ended on that probe must wait again
+                // instead of leaving the voice marked done while it mixes silence.
+                instances[voiceId] = voice with { Primed = false, UnreadySinceMs = -1 };
+                watch.Scan = true;
             }
             if (voice.Instance.getPlaybackState(out var state) == FMOD.RESULT.OK
                 && state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;

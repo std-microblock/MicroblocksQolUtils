@@ -104,7 +104,13 @@ sleep 墙钟、不调用 `studio.update()`，否则会在混音暂停时消耗�
 - `watch.Seeks` 增加（流式 `setTimelinePosition` 之后）→ 同样暂停 5 ms；
 - 没有 loop 点的长流也会耗尽缓冲区，因此只要有流式 voice 在播放，每 1 s 虚拟时间暂停（music 10 ms、
   SFX 150 ms）兜底；SFX 新流启动后先按 1x 实时跑 1 s，让开头的淡入按原速播放并填充缓冲。
-实测：事件级循环与 sound 级循环两种事件 40–300 s 的输出与 1x 逐样点一致；seek 后不再有静音段。
+- **新流启动**：刚 `start()` 的流会先报一次 Ready（`getOpenState` 短暂 PLAYING）再落回 SETPOSITION
+  继续打开；若 prime 轮停在那次 Ready 上，该 voice 会被标成已 prime 而没人再等它，于是开头整段被混成
+  静音（实测 waterfall 在 music 路径上 1.003 s，正好到第一次周期暂停为止；SFX 路径因慢启动不出现）。
+  现在 `ObserveStreams` 看到「已 prime 的流读到 Unready」就把该 voice 重新交给 prime（`Primed = false`、
+  `watch.Scan = true`），下一块前 `PrimeStreams` 会再等到它真的就绪。
+实测：事件级循环与 sound 级循环两种事件 40–300 s 的输出与 1x 逐样点一致；seek 后不再有静音段；
+流启动后约 10 ms 即出声，不再出现 1 s 静音。
 
 `Offline … render` 日志报告：`starving N block(s) (M already primed)`（`getOpenState` 的 starving 观察，
 对循环/seek 欠载是盲的）、`stream seek(s)`、`unobservable stream(s)`（始终没有暴露 mixer channel、因而

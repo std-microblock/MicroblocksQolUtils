@@ -156,6 +156,23 @@ internal static class AudioReplayTests {
         Console.WriteLine($"Concurrent long stream + seek longest silence: {concurrentSilence * 1000:F1}ms");
         Check(concurrentSilence < 0.02,
             $"Seeking one stream silenced a playing long stream ({concurrentSilence:F3}s)");
+        // A freshly started stream can report Ready for one probe and drop back to
+        // SETPOSITION while FMOD is still opening it. A prime that ended on that probe
+        // used to leave the opening second mixed as silence (the next pause only came
+        // with the 1 s periodic prime); the voice has to be handed back for priming.
+        const string waterfall = "event:/env/local/waterfall_small_main";
+        Ok(studio.getEvent(waterfall, out var waterfallDescription));
+        Ok(waterfallDescription.isStream(out bool waterfallStream));
+        Check(waterfallStream, "Test opening sound is not streamed");
+        string openingSidecar = Path.Combine(output, "stream-opening.bgmchunks");
+        Check(AudioEventReplayRenderer.RenderCommandsToSidecar([
+            new(0, 1, waterfall, "start", Bus: "sfx"),
+            new(0, 2, waterfall, "start", Bus: "sfx")
+        ], openingSidecar, 3), "Stream opening render failed");
+        double openingSilence = LongestSilence(ReadSamples(openingSidecar), 0, 2.9);
+        Console.WriteLine($"Fresh stream opening longest silence: {openingSilence * 1000:F1}ms");
+        Check(openingSilence < 0.1,
+            $"A fresh stream opened with {openingSilence:F3}s of digital silence");
     }
 
     private static void TestLongStream(FMOD.Studio.System studio, string output) {
