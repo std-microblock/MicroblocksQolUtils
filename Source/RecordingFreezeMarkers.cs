@@ -15,7 +15,8 @@ internal sealed class RecordingFreezeMarkers {
     /// <summary>Suffix of the sidecar written next to the recording; the finalizer consumes it.</summary>
     internal const string Extension = ".freeze.jsonl";
 
-    /// <summary>A gap no longer than this is ordinary frame pacing, never a freeze.</summary>
+    /// <summary>A gap no longer than this is ordinary frame pacing, never a freeze.
+    /// Keep in sync with FREEZE_GAP_MULTIPLIER in Native/src/finalizer.rs.</summary>
     private const double GapMultiplier = 1.5;
 
     internal sealed record Marker(double StartSeconds, double EndSeconds, string Room,
@@ -55,29 +56,38 @@ internal sealed class RecordingFreezeMarkers {
             reason, rhythmSensitive));
     }
 
-    internal static IReadOnlyList<Marker> Read(string recordingPath) {
+    /// <summary>Returns null when the marker file is missing or any line is malformed;
+    /// an empty list is authoritative (nothing was frozen).</summary>
+    internal static IReadOnlyList<Marker>? Read(string recordingPath) {
         string path = PathFor(recordingPath);
+        if (!File.Exists(path)) return null;
         List<Marker> result = [];
-        if (!File.Exists(path)) return result;
         foreach (string line in File.ReadLines(path)) {
             if (string.IsNullOrWhiteSpace(line)) continue;
             try {
                 Marker? marker = System.Text.Json.JsonSerializer.Deserialize<Marker>(line);
-                if (marker is not null && marker.EndSeconds > marker.StartSeconds) result.Add(marker);
+                if (marker is null || marker.EndSeconds <= marker.StartSeconds) return null;
+                result.Add(marker);
             } catch (Exception exception) {
-                Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/FreezeMarkers");
+                Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/FreezeMarkers",
+                    $"Ignoring unreadable freeze markers: {exception.Message}");
+                return null;
             }
         }
         return result;
     }
 
     internal void Write(string recordingPath) {
+        string path = PathFor(recordingPath);
+        string temp = path + ".tmp";
         try {
-            using StreamWriter writer = new(PathFor(recordingPath), append: false);
-            foreach (Marker marker in markers)
-                writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(marker));
+            using (StreamWriter writer = new(temp, append: false))
+                foreach (Marker marker in markers)
+                    writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(marker));
+            File.Move(temp, path, overwrite: true);
         } catch (Exception exception) {
             // A missing marker file only costs the legacy whole-file scan at export.
+            try { File.Delete(temp); } catch { }
             Logger.LogDetailed(exception, "MicroblocksQolUtils/Recorder/FreezeMarkers");
         }
     }

@@ -480,9 +480,11 @@ foreach(bool deepCutscene in new[]{false,true}) {
     string recording = Path.Combine(directory, "run.mkv");
     log.Write(recording);
     var reread = RecordingFreezeMarkers.Read(recording);
-    Check(reread.Count == 1 && reread[0] == marker, "freeze markers did not survive the sidecar");
+    Check(reread is { Count: 1 } && reread[0] == marker, "freeze markers did not survive the sidecar");
+    File.WriteAllText(RecordingFreezeMarkers.PathFor(recording), "{not json}\n");
+    Check(RecordingFreezeMarkers.Read(recording) is null, "a corrupt sidecar was treated as authoritative");
     File.Delete(RecordingFreezeMarkers.PathFor(recording));
-    Check(RecordingFreezeMarkers.Read(recording).Count == 0, "a missing sidecar must not invent markers");
+    Check(RecordingFreezeMarkers.Read(recording) is null, "a missing sidecar must fall back to the scan");
 }
 // Continuous music bridges a cut with a short parameter ramp; the live mix does not.
 {

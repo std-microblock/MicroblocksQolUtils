@@ -17,13 +17,11 @@ internal static class NativeRecordingFinalizer {
             progress?.Invoke(0d);
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             QolSettings settings = MicroblocksQolUtilsModule.Settings;
-            // Capture-time markers replace the whole-file scan. An empty list is still
-            // authoritative: the recording simply has no frozen video to cut.
-            IReadOnlyList<(double Start, double End)>? freezeWindows = removeFreezeFrames
-                ? RecordingFreezeMarkers.ForExport(RecordingFreezeMarkers.Read(clips[0].Source), clips)
-                : null;
-            if (removeFreezeFrames && !File.Exists(RecordingFreezeMarkers.PathFor(clips[0].Source)))
-                freezeWindows = null;
+            // Capture-time markers replace the whole-file scan. An empty or unreadable
+            // list falls back to the legacy scan; only a readable list is authoritative.
+            IReadOnlyList<(double Start, double End)>? freezeWindows = null;
+            if (removeFreezeFrames && RecordingFreezeMarkers.Read(clips[0].Source) is { } markers)
+                freezeWindows = RecordingFreezeMarkers.ForExport(markers, clips);
             await NativeCaptureBridge.FinalizeRecordingAsync(
                 clips,
                 output,

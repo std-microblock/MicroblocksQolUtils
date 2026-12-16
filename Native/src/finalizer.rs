@@ -72,6 +72,7 @@ pub struct FreezeSegment {
     pub end_seconds: f64,
 }
 
+// Keep in sync with RecordingFreezeMarkers.GapMultiplier (C#).
 const FREEZE_GAP_MULTIPLIER: f64 = 1.5;
 
 #[derive(Debug, Clone, Copy)]
