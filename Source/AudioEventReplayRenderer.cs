@@ -393,7 +393,11 @@ internal static class AudioEventReplayRenderer {
                 starving = true;
                 if (voice.Primed) primed = true;
                 else watch.Scan = true;
-            } else if (probe.State == StreamState.Unready && voice.Primed) {
+            }
+            if (voice.Instance.getPlaybackState(out var state) == FMOD.RESULT.OK
+                && state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;
+            if (voice.Instance.getPaused(out bool paused) == FMOD.RESULT.OK && paused) continue;
+            if (!probe.Starving && probe.State == StreamState.Unready && voice.Primed) {
                 // A fresh stream can report Ready for one probe and drop back while FMOD is
                 // still opening it (getOpenState goes back to SETPOSITION after the first
                 // mixed block). A prime round that ended on that probe must wait again
@@ -401,9 +405,6 @@ internal static class AudioEventReplayRenderer {
                 instances[voiceId] = voice with { Primed = false, UnreadySinceMs = -1 };
                 watch.Scan = true;
             }
-            if (voice.Instance.getPlaybackState(out var state) == FMOD.RESULT.OK
-                && state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;
-            if (voice.Instance.getPaused(out bool paused) == FMOD.RESULT.OK && paused) continue;
             int loopEnd = voice.LengthMs;
             if (voice.Instance.getTimelinePosition(out int timeline) == FMOD.RESULT.OK) {
                 if (voice.Loop is { } loop) {
