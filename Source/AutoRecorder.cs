@@ -86,11 +86,12 @@ public static class AutoRecorder {
     public static string CurrentPath => current?.Path ?? "";
 
     /// <summary>Room, music policy and current wait state of the recording being captured.
-    /// Read from the capture callback thread, so it only touches plain fields.</summary>
+    /// Called from the capture callback thread as a best-effort snapshot: room flags are
+    /// read atomically; scene checks may lag the callback by a frame.</summary>
     internal static void DescribeCaptureContext(out string room, out bool rhythmSensitive, out string reason) {
-        room = recordingRoomName ?? "";
-        rhythmSensitive = recordingRoomRhythmSensitive;
-        reason = manualSlSuspended ? "sl-load"
+        room = Volatile.Read(ref recordingRoomName) ?? "";
+        rhythmSensitive = Volatile.Read(ref recordingRoomRhythmSensitive);
+        reason = Volatile.Read(ref manualSlSuspended) ? "sl-load"
             : saveSuspendedFull is not null || RecordingSavePause.Active ? "save"
             : Engine.Scene is LevelLoader ? "loading"
             : Engine.Scene is Level level && level.Transitioning ? "transition"

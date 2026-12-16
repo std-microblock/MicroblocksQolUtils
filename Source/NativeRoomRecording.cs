@@ -33,14 +33,12 @@ internal sealed class NativeRoomRecording {
         }
     }
 
-    private NativeRoomRecording(NativeCaptureSession capture, string path) {
+    private NativeRoomRecording(NativeCaptureSession capture, string path,
+        RecordingFreezeMarkers freezeMarkers) {
         this.capture = capture;
         Path = path;
         targetFrameRate = MicroblocksQolUtilsModule.Settings.RecordingFrameRate;
-        freezeMarkers = new RecordingFreezeMarkers(targetFrameRate);
-        // Observe every accepted source frame: a gap between two of them is the only
-        // thing that makes the recording frozen, and here the room is still known.
-        capture.FrameObserved = ObserveFrame;
+        this.freezeMarkers = freezeMarkers;
         RecordingRecovery.Register(path);
     }
 
@@ -55,9 +53,6 @@ internal sealed class NativeRoomRecording {
             return lastMediaTime;
         }
     }
-
-    private void ObserveFrame(ulong timestampNanos) =>
-        freezeMarkers.Observe(timestampNanos, TimeAt(timestampNanos), Describe);
 
     private static (string Room, bool RhythmSensitive, string Reason) Describe() {
         try {
@@ -98,13 +93,19 @@ internal sealed class NativeRoomRecording {
     public static NativeRoomRecording? Start(string output) {
         QolSettings settings = MicroblocksQolUtilsModule.Settings;
         try {
+            int fps = settings.RecordingFrameRate;
+            RecordingFreezeMarkers freezeMarkers = new(fps);
+            // Observe every accepted source frame before the subscription starts: a gap
+            // between two of them is the only thing that makes the recording frozen.
             NativeCaptureSession capture = NativeCaptureBridge.StartRecording(
-                settings.RecordingFrameRate,
+                fps,
                 output,
                 settings.RecordingEncoder,
-                settings.RecordingBitrateKbps
+                settings.RecordingBitrateKbps,
+                frameObserved: (session, timestamp) =>
+                    freezeMarkers.Observe(timestamp, session.TimeAt(timestamp) ?? 0d, Describe)
             );
-            return new NativeRoomRecording(capture, output);
+            return new NativeRoomRecording(capture, output, freezeMarkers);
         } catch (Exception exception) {
             Logger.Log(LogLevel.Error, "MicroblocksQolUtils/Recorder", $"Cannot start native recording: {exception.Message}");
             return null;

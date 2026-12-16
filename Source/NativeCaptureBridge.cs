@@ -53,9 +53,11 @@ public static class NativeCaptureBridge {
         string outputPath,
         string encoder,
         int bitrateKbps,
-        int queueCapacity = 3
+        int queueCapacity = 3,
+        Action<NativeCaptureSession, ulong>? frameObserved = null
     ) {
-        return StartCore(fps, queueCapacity, Path.GetFullPath(outputPath), encoder, bitrateKbps);
+        return StartCore(fps, queueCapacity, Path.GetFullPath(outputPath), encoder, bitrateKbps,
+            frameObserved);
     }
 
     private static NativeCaptureSession StartCore(
@@ -63,7 +65,8 @@ public static class NativeCaptureBridge {
         int queueCapacity,
         string? outputPath,
         string encoder,
-        int bitrateKbps
+        int bitrateKbps,
+        Action<NativeCaptureSession, ulong>? frameObserved = null
     ) {
         EnsureAvailable();
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(new {
@@ -77,7 +80,7 @@ public static class NativeCaptureBridge {
         ThrowIfFailed(status, "create");
         try {
             ThrowIfFailed(CaptureStart(handle), "start");
-            return new NativeCaptureSession(handle, outputPath, (uint)fps);
+            return new NativeCaptureSession(handle, outputPath, (uint)fps, frameObserved);
         } catch {
             CaptureDestroy(handle);
             throw;
@@ -445,8 +448,8 @@ public sealed class NativeCaptureSession : IDisposable {
     private ulong origin;
     private ulong keyframeRequestedAt, keyframeAcceptedAt;
     internal ulong KeyframeAcceptedAt => Volatile.Read(ref keyframeAcceptedAt);
-    /// <summary>Observer for accepted source frames; used to timestamp frozen spans.</summary>
-    internal Action<ulong>? FrameObserved;
+    /// <summary>Observer for accepted source frames; attached before the subscription starts.</summary>
+    private readonly Action<NativeCaptureSession, ulong>? frameObserved;
     internal void RequestKeyframe(ulong timestamp) {
         lock (gate) {
             NativeCaptureBridge.RequestKeyframe(handle, timestamp);
@@ -468,8 +471,10 @@ public sealed class NativeCaptureSession : IDisposable {
     private readonly MusicJournal? musicJournal;
     private readonly AudioEventJournal? audioEventJournal;
     private int stopped;
-    internal NativeCaptureSession(ulong handle, string? outputPath, uint fps) {
+    internal NativeCaptureSession(ulong handle, string? outputPath, uint fps,
+        Action<NativeCaptureSession, ulong>? frameObserved = null) {
         this.handle = handle;
+        this.frameObserved = frameObserved;
         musicJournal = outputPath is null ? null : new MusicJournal(outputPath + ".music.jsonl");
         audioEventJournal = outputPath is null ? null : new AudioEventJournal(outputPath + ".sfxevents");
         if (audioEventJournal is not null) {
@@ -542,7 +547,7 @@ public sealed class NativeCaptureSession : IDisposable {
             musicJournal?.Start(origin);
             audioEventJournal?.Start(origin);
         }
-        FrameObserved?.Invoke(frame.TimestampNanos);
+        frameObserved?.Invoke(this, frame.TimestampNanos);
         ulong requested = Volatile.Read(ref keyframeRequestedAt);
         if (requested != 0 && frame.TimestampNanos >= requested)
             Interlocked.CompareExchange(ref keyframeAcceptedAt, frame.TimestampNanos, 0);
