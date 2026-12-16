@@ -130,6 +130,20 @@ internal static class AudioReplayTests {
         double seekSilence = LongestSilence(ReadSamples(seekSidecar), 0.2, 11.9);
         Console.WriteLine($"Streamed seek longest silence: {seekSilence * 1000:F1}ms");
         Check(seekSilence < 0.02, $"Streamed seek mixed {seekSilence:F3}s of silence");
+        // A long streamed event (263 s) seeks like a fresh stream: right after
+        // setTimelinePosition FMOD reports PLAYING again while the new data is still
+        // being decoded, so a pause that does not pump the studio leaves a gap here.
+        const string longEvent = "event:/music/remix/04_cliffside";
+        Ok(studio.getEvent(longEvent, out var longDescription));
+        Ok(longDescription.isStream(out bool longStream)); Check(longStream, "Test event is not streamed");
+        string longSeekSidecar = Path.Combine(output, "stream-long-seek.bgmchunks");
+        Check(AudioEventReplayRenderer.RenderCommandsToSidecar([
+            new(0, 1, longEvent, "start", Bus: "music"),
+            new(5_000_000_000UL, 1, longEvent, "setTimelinePosition", Bus: "music", Value: 6000)
+        ], longSeekSidecar, 9), "Stream long seek render failed");
+        double longSeekSilence = LongestSilence(ReadSamples(longSeekSidecar), 0.2, 8.9);
+        Console.WriteLine($"Long streamed seek longest silence: {longSeekSilence * 1000:F1}ms");
+        Check(longSeekSilence < 0.02, $"Long streamed seek mixed {longSeekSilence:F3}s of silence");
     }
 
     private static void TestLongStream(FMOD.Studio.System studio, string output) {

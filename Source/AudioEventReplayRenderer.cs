@@ -185,11 +185,12 @@ internal static class AudioEventReplayRenderer {
                         && RelativeSeconds(source, commands[index].TimestampNanos) <= elapsed + 1e-9) {
                         Apply(commands[index++], studio, instances, eventIds, watch);
                     }
-                    bool pause = false, periodic = false;
+                    bool pause = false, periodic = false, seekPause = false;
                     int pauseMs = 0;
                     if (watch.Seeks != seeksHandled) {
                         seeksHandled = watch.Seeks;
                         pause = true; pauseMs = StreamPauseWaitMilliseconds; watch.SeekPrimes++;
+                        seekPause = true;
                     } else if (watch.LoopNear) {
                         pause = true; pauseMs = StreamPauseWaitMilliseconds; watch.LoopPrimes++;
                     } else if (elapsed - lastStreamPause >= PeriodicStreamPrimeIntervalSeconds
@@ -201,7 +202,12 @@ internal static class AudioEventReplayRenderer {
                         watch.PeriodicPrimes++;
                     }
                     if (pause) {
-                        long wait = PauseForStreamData(pauseMs);
+                        // A seek needs the studio pumped, not just a sleep: FMOD reports the
+                        // stream PLAYING again right after setTimelinePosition, so nothing
+                        // else waits for the data to be decoded from the new position.
+                        long wait = seekPause
+                            ? PumpForStreamData(studio, master, capture, pauseMs)
+                            : PauseForStreamData(pauseMs);
                         if (periodic) periodicWaitMs += wait; else primeWaitMs += wait;
                         lastStreamPause = elapsed;
                     }
@@ -426,6 +432,27 @@ internal static class AudioEventReplayRenderer {
     private static long PauseForStreamData(int milliseconds) {
         Thread.Sleep(milliseconds);
         return milliseconds;
+    }
+
+    /// <summary>Pumps the studio with the mix held and the master paused, the way the prime
+    /// loop does: a stream seek needs update() calls to decode from the new position, and
+    /// FMOD reports the sound as PLAYING in the meantime, so nothing else would wait for
+    /// it. Nothing is mixed or written while this runs.</summary>
+    private static long PumpForStreamData(FMOD.Studio.System studio, FMOD.ChannelGroup master,
+        MixerCapture capture, int milliseconds) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Check(master.setPaused(true), "pause offline mix for stream seek");
+        capture.Hold = true;
+        try {
+            do {
+                Check(studio.update(), "offline Studio update (stream seek)");
+                Thread.Sleep(1);
+            } while (clock.ElapsedMilliseconds < milliseconds);
+        } finally {
+            capture.Hold = false;
+            _ = master.setPaused(false);
+        }
+        return clock.ElapsedMilliseconds;
     }
 
     private static string Describe(ReplayVoice voice) =>
