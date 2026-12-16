@@ -132,9 +132,7 @@ namespace Celeste.Mod.MicroblocksQolUtils {
               Jobs.Add(new(clips,output,description,preferVideoCopy)); progress(1); return Task.FromResult(true);
         }
     }
-}
 
-namespace Celeste.Mod.MicroblocksQolUtils {
     // Minimal audio-planning surface: the real journal and FMOD renderer are not part
     // of this orchestration test, only the commands MusicEventReplayRenderer plans.
     internal sealed record AudioInstanceState(Dictionary<string, float> Parameters, float Volume,
