@@ -20,7 +20,7 @@ internal static class RhythmMapDetector {
 
     private static readonly string[] RhythmMarkers = [
         // Declared by the map/mod itself.
-        "mqol/rhythm",
+        MarkerName,
         "mqolrhythm",
         // Vanilla and collab cassette systems (both drive music from the beat clock).
         "cassetteblock",

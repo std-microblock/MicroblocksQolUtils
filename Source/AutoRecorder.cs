@@ -27,12 +27,9 @@ public static class AutoRecorder {
     private static bool branchSeamlessFromPrevious;
     private static bool deathReplayBranchSeamlessFromPrevious;
     private static string? recordingRoomName;
-    private static bool recordingRoomBgmFollowsVideo;
     private static bool recordingRoomRhythmSensitive;
     private static string branchRoomName = "";
     private static string deathReplayBranchRoomName = "";
-    private static bool branchBgmFollowsVideo;
-    private static bool deathReplayBranchBgmFollowsVideo;
     private static bool branchRhythmSensitive;
     private static bool deathReplayBranchRhythmSensitive;
     private static double? pauseResumeAfterMediaSeconds;
@@ -586,7 +583,6 @@ public static class AutoRecorder {
         branchMusicStart = MusicPosition.Read();
         branchSeamlessFromPrevious = seamlessFromPrevious;
         branchRoomName = recordingRoomName ?? "";
-        branchBgmFollowsVideo = recordingRoomBgmFollowsVideo;
         branchRhythmSensitive = recordingRoomRhythmSensitive;
         branchActive = true;
         waitingForStablePlayer = false;
@@ -607,7 +603,6 @@ public static class AutoRecorder {
         deathReplayMusicStart = MusicPosition.Read();
         deathReplayBranchSeamlessFromPrevious = seamlessFromPrevious;
         deathReplayBranchRoomName = recordingRoomName ?? "";
-        deathReplayBranchBgmFollowsVideo = recordingRoomBgmFollowsVideo;
         deathReplayBranchRhythmSensitive = recordingRoomRhythmSensitive;
         deathReplayBranchActive = true;
         deathReplayWaitingForStablePlayer = false;
@@ -883,9 +878,9 @@ public static class AutoRecorder {
             branchMusicStart.Event,
             branchMusicStart.TimelineMilliseconds,
             branchSeamlessFromPrevious,
-            branchBgmFollowsVideo,
-            branchRoomName,
-            branchRhythmSensitive
+            BgmFollowsVideo: branchRhythmSensitive,
+            RoomName: branchRoomName,
+            RhythmSensitive: branchRhythmSensitive
         );
     }
 
@@ -901,9 +896,9 @@ public static class AutoRecorder {
             deathReplayMusicStart.Event,
             deathReplayMusicStart.TimelineMilliseconds,
             deathReplayBranchSeamlessFromPrevious,
-            deathReplayBranchBgmFollowsVideo,
-            deathReplayBranchRoomName,
-            deathReplayBranchRhythmSensitive
+            BgmFollowsVideo: deathReplayBranchRhythmSensitive,
+            RoomName: deathReplayBranchRoomName,
+            RhythmSensitive: deathReplayBranchRhythmSensitive
         );
     }
 
@@ -974,7 +969,9 @@ public static class AutoRecorder {
 
     private static void ObserveRoom(Level level) {
         string room = level.Session.Level;
-        if (recordingRoomName == room) return;
+        // A session flag can change inside the same room, so only skip when nothing did.
+        bool rhythmSensitive = RhythmMapDetector.IsRhythmSensitive(level, room);
+        if (recordingRoomName == room && recordingRoomRhythmSensitive == rhythmSensitive) return;
         // Close with the OLD room's metadata before selecting the new policy. This also
         // handles teleports and restored saves, not just normal TransitionTo calls.
         NativeRoomRecording? full = current;
@@ -986,15 +983,13 @@ public static class AutoRecorder {
             DeathReplayPrefix.Add(deathClip);
 
         recordingRoomName = room;
-        recordingRoomRhythmSensitive = RhythmMapDetector.IsRhythmSensitive(level, room);
         // A rhythm room is the only room whose music must keep the captured phase.
-        recordingRoomBgmFollowsVideo = recordingRoomRhythmSensitive;
+        recordingRoomRhythmSensitive = rhythmSensitive;
         if (branchActive) {
             branchStartSeconds = fullTime;
             branchMusicStart = MusicPosition.Read();
             branchSeamlessFromPrevious = true;
             branchRoomName = room;
-            branchBgmFollowsVideo = recordingRoomBgmFollowsVideo;
             branchRhythmSensitive = recordingRoomRhythmSensitive;
         }
         if (deathReplayBranchActive) {
@@ -1002,10 +997,9 @@ public static class AutoRecorder {
             deathReplayMusicStart = MusicPosition.Read();
             deathReplayBranchSeamlessFromPrevious = true;
             deathReplayBranchRoomName = room;
-            deathReplayBranchBgmFollowsVideo = recordingRoomBgmFollowsVideo;
             deathReplayBranchRhythmSensitive = recordingRoomRhythmSensitive;
         }
-        if (reconstructBgm && recordingRoomBgmFollowsVideo)
+        if (reconstructBgm && recordingRoomRhythmSensitive)
             Logger.Log(LogLevel.Info, "MicroblocksQolUtils/Recorder",
                 $"Rhythm-sensitive room '{room}': only this room's clips keep captured music synchronized with video.");
     }
