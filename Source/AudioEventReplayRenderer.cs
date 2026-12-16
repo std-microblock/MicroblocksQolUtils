@@ -18,8 +18,7 @@ internal static class AudioEventReplayRenderer {
     // cuts the loop's crossfade). Pause the virtual timeline for a few milliseconds right
     // there instead of throttling the whole render down to real time.
     private const double LoopPrimeLeadSeconds = 0.05;
-    private const int LoopPrimeWaitMilliseconds = 5;
-    private const int StreamSeekWaitMilliseconds = 5;
+    private const int StreamPauseWaitMilliseconds = 5;
     // A stream longer than the buffer keeps draining even without a loop point.
     private const double PeriodicStreamPrimeIntervalSeconds = 1.0;
     private const int MusicPeriodicStreamPrimeWaitMilliseconds = 10;
@@ -51,10 +50,11 @@ internal static class AudioEventReplayRenderer {
     private struct StreamProbe {
         internal StreamState State;
         internal bool Starving;
+        internal bool NearLoopEnd;
     }
 
-    /// <summary>Streamed-voice observations for one offline render. Diagnostics only:
-    /// nothing here changes the PCM except the prime bookkeeping it enables.</summary>
+    /// <summary>Streamed-voice observations and pacing state for one offline render.
+    /// Counters are diagnostics; Scan, Seeks, NewStream and LoopNear drive pacing.</summary>
     private sealed class StreamWatch {
         /// <summary>Output blocks mixed while a streamed voice was starving. Each one is
         /// silent or clipped in the export, so this is the audible glitch count.</summary>
@@ -81,9 +81,11 @@ internal static class AudioEventReplayRenderer {
         internal int SeekPrimes;
         /// <summary>Periodic pauses that keep a long streamed sound from running dry.</summary>
         internal int PeriodicPrimes;
-        /// <summary>Set when a new stream starts; the next block pauses so it buffers before
-        /// its opening fade is mixed.</summary>
+        /// <summary>Set when a new looping stream starts; the next block begins its slow
+        /// start so the opening fade is not skipped.</summary>
         internal bool NewStream;
+        /// <summary>Computed by the last observation: a streamed voice is near its loop end.</summary>
+        internal bool LoopNear;
     }
 
     internal static bool RenderToSidecar(string journalPath, string sidecarPath, double durationSeconds) {
@@ -160,7 +162,8 @@ internal static class AudioEventReplayRenderer {
                 Dictionary<string, Guid> eventIds = LoadBanks(studio, source.Commands);
 
                 using MixerCapture capture = new(sidecarPath, clips, busId);
-                string label = busId == 3 ? "music" : "SFX";
+                bool isMusicBus = busId == 3;
+                string label = isMusicBus ? "music" : "SFX";
                 Check(lowLevel.getMasterChannelGroup(out FMOD.ChannelGroup master), "get offline master group");
                 capture.Attach(lowLevel, master);
                 Dictionary<ulong, ReplayVoice> instances = [];
@@ -186,13 +189,13 @@ internal static class AudioEventReplayRenderer {
                     int pauseMs = 0;
                     if (watch.Seeks != seeksHandled) {
                         seeksHandled = watch.Seeks;
-                        pause = true; pauseMs = StreamSeekWaitMilliseconds; watch.SeekPrimes++;
-                    } else if (NeedsLoopPrime(instances)) {
-                        pause = true; pauseMs = LoopPrimeWaitMilliseconds; watch.LoopPrimes++;
+                        pause = true; pauseMs = StreamPauseWaitMilliseconds; watch.SeekPrimes++;
+                    } else if (watch.LoopNear) {
+                        pause = true; pauseMs = StreamPauseWaitMilliseconds; watch.LoopPrimes++;
                     } else if (elapsed - lastStreamPause >= PeriodicStreamPrimeIntervalSeconds
                         && HasPlayingStream(instances)) {
                         pause = true; periodic = true;
-                        pauseMs = busId == 3
+                        pauseMs = isMusicBus
                             ? MusicPeriodicStreamPrimeWaitMilliseconds
                             : SfxPeriodicStreamPrimeWaitMilliseconds;
                         watch.PeriodicPrimes++;
@@ -217,7 +220,7 @@ internal static class AudioEventReplayRenderer {
                     }
                     if (watch.NewStream) {
                         watch.NewStream = false;
-                        if (busId != 3) {
+                        if (!isMusicBus) {
                             slowStartAt = elapsed;
                             slowStartUntil = elapsed + StreamStartSlowSeconds;
                             slowStartWall = wall.Elapsed.TotalSeconds;
@@ -267,7 +270,7 @@ internal static class AudioEventReplayRenderer {
                     Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
                         $"Offline {label} mixed {watch.StarvingBlocks} block(s) while a streamed event "
                         + "was starving; those stretches are silent or clipped in the export");
-                if (busId != 3 && (starts == 0 || capture.Peak <= 1e-4f))
+                if (!isMusicBus && (starts == 0 || capture.Peak <= 1e-4f))
                     Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/OfflineAudio",
                         $"Offline {label} track is silent ({starts} starts, peak {capture.Peak:F5}); "
                         + "the exported video will play without gameplay sound effects");
@@ -371,31 +374,20 @@ internal static class AudioEventReplayRenderer {
             $"Stream priming timed out on {forced} streamed event(s); they render as-is");
     }
 
-    /// <summary>Counts output blocks mixed while a streamed voice was starving. Those
-    /// blocks are silent or clipped in the export, so the count is the glitch count.</summary>
+    /// <summary>Observes streamed voices after each mixed block: counts starving blocks
+    /// and decides whether a loop boundary needs a pause before the next block. An event
+    /// that wraps before its reported length is learned from its first wrap.</summary>
     private static void ObserveStreams(Dictionary<ulong, ReplayVoice> instances, StreamWatch watch) {
-        bool starving = false, primed = false;
+        bool starving = false, primed = false, near = false;
+        double leadMs = LoopPrimeLeadSeconds * 1000d;
         foreach (var voice in instances.Values) {
             if (!voice.Stream) continue;
             StreamProbe probe = ProbeStream(voice);
-            if (!probe.Starving) continue;
-            starving = true;
-            if (voice.Primed) primed = true;
-            else watch.Scan = true;
-        }
-        if (!starving) return;
-        watch.StarvingBlocks++;
-        if (primed) watch.StarvingWhilePrimedBlocks++;
-    }
-
-    /// <summary>True when a streamed voice is about to cross its loop boundary: an event
-    /// that wraps before its reported length is learned from its first wrap; a channel
-    /// near the end of its sound's loop region also counts.</summary>
-    private static bool NeedsLoopPrime(Dictionary<ulong, ReplayVoice> instances) {
-        double leadMs = LoopPrimeLeadSeconds * 1000d;
-        bool near = false;
-        foreach (var voice in instances.Values) {
-            if (!voice.Stream) continue;
+            if (probe.Starving) {
+                starving = true;
+                if (voice.Primed) primed = true;
+                else watch.Scan = true;
+            }
             if (voice.Instance.getPlaybackState(out var state) == FMOD.RESULT.OK
                 && state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;
             if (voice.Instance.getPaused(out bool paused) == FMOD.RESULT.OK && paused) continue;
@@ -410,10 +402,12 @@ internal static class AudioEventReplayRenderer {
                 if (loopEnd > 0 && timeline >= loopEnd - leadMs && timeline <= loopEnd + leadMs)
                     near = true;
             }
-            if (!near && voice.Instance.getChannelGroup(out var group) == FMOD.RESULT.OK && group.isValid()
-                && GroupNearLoopEnd(group, LoopPrimeLeadSeconds * SampleRate, 0)) near = true;
+            if (probe.NearLoopEnd) near = true;
         }
-        return near;
+        watch.LoopNear = near;
+        if (!starving) return;
+        watch.StarvingBlocks++;
+        if (primed) watch.StarvingWhilePrimedBlocks++;
     }
 
     private static bool HasPlayingStream(Dictionary<ulong, ReplayVoice> instances) {
@@ -427,31 +421,11 @@ internal static class AudioEventReplayRenderer {
         return false;
     }
 
-    private static bool GroupNearLoopEnd(FMOD.ChannelGroup group, double leadSamples, int depth) {
-        if (depth > 16) return false;
-        if (group.getNumChannels(out int count) == FMOD.RESULT.OK)
-            for (int i = 0; i < count; i++) {
-                if (group.getChannel(i, out var channel) != FMOD.RESULT.OK || !channel.isValid()) continue;
-                if (channel.getCurrentSound(out var sound) != FMOD.RESULT.OK || !sound.isValid()) continue;
-                if (channel.getPosition(out uint position, FMOD.TIMEUNIT.PCM) != FMOD.RESULT.OK) continue;
-                if (sound.getLoopPoints(out uint loopStart, FMOD.TIMEUNIT.PCM, out uint loopEnd,
-                        FMOD.TIMEUNIT.PCM) != FMOD.RESULT.OK) continue;
-                if (loopEnd > loopStart && position >= loopStart && position < loopEnd
-                    && loopEnd - position <= leadSamples) return true;
-            }
-        if (group.getNumGroups(out int groups) == FMOD.RESULT.OK)
-            for (int i = 0; i < groups; i++)
-                if (group.getGroup(i, out var child) == FMOD.RESULT.OK && child.isValid()
-                    && GroupNearLoopEnd(child, leadSamples, depth + 1)) return true;
-        return false;
-    }
-
     /// <summary>Lets FMOD's stream thread catch up. Only the wall clock advances: calling
     /// studio.update() here would consume the stream buffer while the mix is paused.</summary>
     private static long PauseForStreamData(int milliseconds) {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
         Thread.Sleep(milliseconds);
-        return clock.ElapsedMilliseconds;
+        return milliseconds;
     }
 
     private static string Describe(ReplayVoice voice) =>
@@ -492,6 +466,12 @@ internal static class AudioEventReplayRenderer {
                 if (open is FMOD.OPENSTATE.LOADING or FMOD.OPENSTATE.BUFFERING
                     or FMOD.OPENSTATE.CONNECTING or FMOD.OPENSTATE.SEEKING or FMOD.OPENSTATE.SETPOSITION)
                     probe.State = StreamState.Unready;
+                if (channel.getPosition(out uint position, FMOD.TIMEUNIT.PCM) == FMOD.RESULT.OK
+                    && sound.getLoopPoints(out uint loopStart, FMOD.TIMEUNIT.PCM, out uint loopEnd,
+                        FMOD.TIMEUNIT.PCM) == FMOD.RESULT.OK
+                    && loopEnd > loopStart && position >= loopStart && position < loopEnd
+                    && loopEnd - position <= LoopPrimeLeadSeconds * SampleRate)
+                    probe.NearLoopEnd = true;
             }
         if (group.getNumGroups(out int groups) == FMOD.RESULT.OK)
             for (int i = 0; i < groups; i++)
@@ -608,6 +588,7 @@ internal static class AudioEventReplayRenderer {
                 }
                 instances.Remove(id);
             }
+            watch.LoopNear = false;
             return;
         }
         if (command.Operation == "listener") {
@@ -655,7 +636,11 @@ internal static class AudioEventReplayRenderer {
                 instances[command.InstanceId] = new(instance, finishNaturally, stream,
                     Path: command.EventPath, LengthMs: lengthMs, Loop: stream ? new LoopState() : null);
                 // A fresh stream has to be observed before the next block is mixed.
-                if (stream) { watch.Scan = true; watch.NewStream = true; }
+                if (stream) {
+                    watch.Scan = true;
+                    watch.LoopNear = false;
+                    if (!finishNaturally) watch.NewStream = true;
+                }
                 if (command.State?.TimelineMilliseconds is > 0) _ = instance.setTimelinePosition(command.State.TimelineMilliseconds);
             }
             else {
@@ -680,6 +665,7 @@ internal static class AudioEventReplayRenderer {
                     instances[command.InstanceId] = targetVoice with { Primed = false, UnreadySinceMs = -1 };
                     watch.Seeks++;
                     watch.Scan = true;
+                    watch.LoopNear = false;
                 }
                 break;
             case "setParameterValue" when command.Parameter is not null:
