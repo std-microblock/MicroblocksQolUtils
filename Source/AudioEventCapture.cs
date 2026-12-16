@@ -171,7 +171,7 @@ internal static class AudioEventCapture {
                     var command = new AudioCommand(SdlFrameSource.ClockNanos(), id, path, operation, parameter, value,
                         State: operation == "start" ? ReadState(instance) : null, Attributes: attributes);
                     AudioEventJournal.Publish(command);
-                    TrackActive(id, instance, command);
+                    TrackActive(id, instance, operation);
                 }
                 // release invalidates the native handle asynchronously. Keep the
                 // identity until the next create/start so one-shot tails remain
@@ -179,40 +179,25 @@ internal static class AudioEventCapture {
             }
         } catch (Exception e) { Failure ??= e.Message; }
     }
-    // Live state of loops started before the recording; SeedActive replays them from 0.
-    private static readonly Dictionary<ulong, (AudioCommand Command, FMOD.Studio.EventInstance Instance)> ActiveStarts = [];
-    private static void TrackActive(ulong id, FMOD.Studio.EventInstance instance, AudioCommand command) {
-        if (command.Operation == "start") {
-            ActiveStarts[id] = (command, instance);
+    // Live loops started before the recording; SeedActive replays them from 0.
+    private static readonly Dictionary<ulong, FMOD.Studio.EventInstance> ActiveStarts = [];
+    private static void TrackActive(ulong id, FMOD.Studio.EventInstance instance, string operation) {
+        if (operation == "start") {
+            ActiveStarts[id] = instance;
             return;
         }
-        if (!ActiveStarts.TryGetValue(id, out var entry)) return;
-        if (command.Operation.StartsWith("stop", StringComparison.Ordinal) || command.Operation == "release") {
+        if (operation.StartsWith("stop", StringComparison.Ordinal) || operation == "release")
             ActiveStarts.Remove(id);
-            return;
-        }
-        if (entry.Command.State is not { } state) return;
-        AudioInstanceState? updated = command.Operation switch {
-            "attributes" when command.Attributes is { } current => state with { Attributes = current },
-            "setVolume" when command.Value is float volume => state with { Volume = volume },
-            "setParameterValue" when command.Parameter is { } name && command.Value is float setting =>
-                state with {
-                    Parameters = new Dictionary<string, float>(state.Parameters, StringComparer.Ordinal) {
-                        [name] = setting
-                    }
-                },
-            _ => null
-        };
-        if (updated is not null) ActiveStarts[id] = (entry.Command with { State = updated }, entry.Instance);
     }
     internal static void SeedActive(AudioEventJournal journal) {
         lock (Gate) {
-            foreach (var entry in ActiveStarts.Values.OrderBy(pair => pair.Command.InstanceId)) {
-                if (!entry.Instance.isValid()) continue;
-                if (entry.Instance.getPlaybackState(out var state) != FMOD.RESULT.OK) continue;
+            foreach (var (id, instance) in ActiveStarts.OrderBy(pair => pair.Key)) {
+                if (!instance.isValid()) continue;
+                if (instance.getPlaybackState(out var state) != FMOD.RESULT.OK) continue;
                 if (state is FMOD.Studio.PLAYBACK_STATE.STOPPED or FMOD.Studio.PLAYBACK_STATE.STOPPING) continue;
                 // Seeded loops were already playing before the origin, so they belong at 0.
-                journal.Accept(entry.Command with { TimestampNanos = 0 });
+                journal.Accept(new AudioCommand(0, id, Audio.GetEventName(instance) ?? "", "start",
+                    State: ReadState(instance) with { TimelineMilliseconds = 0 }));
             }
         }
     }
