@@ -404,6 +404,10 @@ internal static class AudioEventReplayRenderer {
                 // instead of leaving the voice marked done while it mixes silence.
                 instances[voiceId] = voice with { Primed = false, UnreadySinceMs = -1 };
                 watch.Scan = true;
+            } else if (!probe.Starving && probe.State != StreamState.Ready && !voice.Primed && !voice.Opaque) {
+                // An unprimed stream without a channel yet is scanned again until FMOD
+                // exposes one, or NeedsPrime gives up on it as unobservable.
+                watch.Scan = true;
             }
             int loopEnd = voice.LengthMs;
             if (voice.Instance.getTimelinePosition(out int timeline) == FMOD.RESULT.OK) {
