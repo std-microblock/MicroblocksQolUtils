@@ -144,6 +144,18 @@ internal static class AudioReplayTests {
         double longSeekSilence = LongestSilence(ReadSamples(longSeekSidecar), 0.2, 8.9);
         Console.WriteLine($"Long streamed seek longest silence: {longSeekSilence * 1000:F1}ms");
         Check(longSeekSilence < 0.02, $"Long streamed seek mixed {longSeekSilence:F3}s of silence");
+        // A long stream keeps playing while another streamed voice seeks: the pause that
+        // pumps the studio for the seek must not interrupt the stream that is still running.
+        string concurrentSeekSidecar = Path.Combine(output, "stream-concurrent-seek.bgmchunks");
+        Check(AudioEventReplayRenderer.RenderCommandsToSidecar([
+            new(0, 1, longEvent, "start", Bus: "music"),
+            new(500_000_000UL, 2, looping, "start", Bus: "music"),
+            new(5_000_000_000UL, 2, looping, "setTimelinePosition", Bus: "music", Value: 6000)
+        ], concurrentSeekSidecar, 12), "Concurrent stream seek render failed");
+        double concurrentSilence = LongestSilence(ReadSamples(concurrentSeekSidecar), 0.2, 11.9);
+        Console.WriteLine($"Concurrent long stream + seek longest silence: {concurrentSilence * 1000:F1}ms");
+        Check(concurrentSilence < 0.02,
+            $"Seeking one stream silenced a playing long stream ({concurrentSilence:F3}s)");
     }
 
     private static void TestLongStream(FMOD.Studio.System studio, string output) {
