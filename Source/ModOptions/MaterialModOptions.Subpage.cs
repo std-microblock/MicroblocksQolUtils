@@ -356,17 +356,19 @@ public sealed partial class MaterialModOptions {
         }
     }
 
-    private TextMenuExt.SubHeaderExt? SubpageEntryDescription(int index) {
+    private IReadOnlyList<TextMenu.Item>? SubpageParentItems(int index) {
         if (index < 0 || index >= subpageStack.Count) return null;
         SubpageEntry entry = subpageStack[index];
-        IReadOnlyList<TextMenu.Item> parentItems;
         if (index == 0) {
             if (tabs.Count == 0 || selectedTab < 0 || selectedTab >= tabs.Count) return null;
-            parentItems = SourceTabFor(entry.Container, tabs[selectedTab]).Items;
-        } else {
-            parentItems = ContainerItems(subpageStack[index - 1].Container);
+            return SourceTabFor(entry.Container, tabs[selectedTab]).Items;
         }
-        return SelectDescription(parentItems, entry.Container);
+        return ContainerItems(subpageStack[index - 1].Container);
+    }
+
+    private TextMenuExt.SubHeaderExt? SubpageEntryDescription(int index) {
+        if (SubpageParentItems(index) is not { } parentItems) return null;
+        return SelectDescription(parentItems, subpageStack[index].Container);
     }
 
     private string SubpagePathLabel() {

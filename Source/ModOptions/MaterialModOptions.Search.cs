@@ -11,6 +11,11 @@ public sealed partial class MaterialModOptions {
     private static readonly ConditionalWeakTable<Type, FadeVisibleMember> fadeVisibleMembers = new();
     private static readonly ConditionalWeakTable<TextMenu.Item, DynamicDescriptionCache>
         dynamicDescriptionCaches = new();
+    private static readonly ConditionalWeakTable<TextMenu.Item, WarningStateCache>
+        warningStateCaches = new();
+    private static readonly ConditionalWeakTable<object, DescriptionLookup> descriptionLookups = new();
+    private const int MaxScanCollectionItems = 256;
+    private const int MaxScanFieldCount = 256;
 
     private sealed class FadeVisibleMember(MemberInfo? member) {
         public MemberInfo? Member { get; } = member;
@@ -20,6 +25,28 @@ public sealed partial class MaterialModOptions {
         public Delegate? Change;
         public readonly HashSet<TextMenu.Item> Referenced = [];
     }
+
+    private sealed class WarningStateCache {
+        public Action? Enter;
+        public bool Seeded;
+        public bool DeferredProbe;
+        public bool WasSelected;
+        public long NextProbeMs;
+        public readonly HashSet<TextMenu.Item> EnterControlled = [];
+        public readonly HashSet<TextMenu.Item> Active = [];
+        public TextMenuExt.SubHeaderExt? Sticky;
+    }
+
+    private sealed class DescriptionLookup {
+        public int Count;
+        public TextMenu.Item? First;
+        public TextMenu.Item? Last;
+        public readonly Dictionary<TextMenu.Item, List<TextMenuExt.SubHeaderExt>> Map =
+            new(ReferenceEqualityComparer.Instance);
+    }
+
+    private static readonly List<TextMenuExt.SubHeaderExt> EmptyDescriptions = [];
+    private const long WarningProbeIntervalMs = 500;
 
     private bool UpdateSearchInput(ModOptionsLayout layout) {
         Vector2 mouse = MaterialTouch.Position;
@@ -286,15 +313,12 @@ public sealed partial class MaterialModOptions {
         return rows;
     }
 
-    private static List<TextMenuExt.SubHeaderExt> DescriptionCandidates(
+    private static IReadOnlyList<TextMenuExt.SubHeaderExt> DescriptionCandidates(
         IReadOnlyList<TextMenu.Item> items, TextMenu.Item owner) {
-        List<TextMenuExt.SubHeaderExt> result = [];
-        int index = IndexOf(items, owner);
-        for (int next = index + 1; next < items.Count; next++) {
-            if (!TryGetDescriptionItem(items[next], out TextMenuExt.SubHeaderExt? description)) break;
-            if (!string.IsNullOrWhiteSpace(description.Title)) result.Add(description);
-        }
-        return result;
+        DescriptionLookup lookup = GetDescriptionLookup(items);
+        return lookup.Map.TryGetValue(owner, out List<TextMenuExt.SubHeaderExt>? descriptions)
+            ? descriptions
+            : EmptyDescriptions;
     }
 
     private static int IndexOf(IReadOnlyList<TextMenu.Item> items, TextMenu.Item owner) {
@@ -304,38 +328,220 @@ public sealed partial class MaterialModOptions {
         return -1;
     }
 
+    private static DescriptionLookup GetDescriptionLookup(IReadOnlyList<TextMenu.Item> items) {
+        DescriptionLookup lookup = descriptionLookups.GetValue(items,
+            _ => new DescriptionLookup());
+        int count = items.Count;
+        TextMenu.Item? first = count > 0 ? items[0] : null;
+        TextMenu.Item? last = count > 0 ? items[count - 1] : null;
+        if (lookup.Count == count && ReferenceEquals(lookup.First, first)
+            && ReferenceEquals(lookup.Last, last)) return lookup;
+        lookup.Count = count;
+        lookup.First = first;
+        lookup.Last = last;
+        RebuildDescriptionLookup(lookup, items);
+        return lookup;
+    }
+
+    private static void RebuildDescriptionLookup(DescriptionLookup lookup,
+        IReadOnlyList<TextMenu.Item> items) {
+        lookup.Map.Clear();
+        List<TextMenuExt.SubHeaderExt> following = EmptyDescriptions;
+        for (int index = items.Count - 1; index >= 0; index--) {
+            TextMenu.Item item = items[index];
+            if (TryGetDescriptionItem(item, out TextMenuExt.SubHeaderExt? description)) {
+                lookup.Map[item] = following;
+                if (!string.IsNullOrWhiteSpace(description.Title)) {
+                    List<TextMenuExt.SubHeaderExt> next = new(following.Count + 1) { description };
+                    next.AddRange(following);
+                    following = next;
+                }
+                continue;
+            }
+            lookup.Map[item] = following;
+            following = EmptyDescriptions;
+        }
+    }
+
     private static TextMenuExt.SubHeaderExt? SelectDescription(
         IReadOnlyList<TextMenu.Item> items, TextMenu.Item owner) {
-        List<TextMenuExt.SubHeaderExt> candidates = DescriptionCandidates(items, owner);
+        IReadOnlyList<TextMenuExt.SubHeaderExt> candidates = DescriptionCandidates(items, owner);
         if (candidates.Count == 0) return null;
         string relaunch = Dialog.Clean("MODOPTIONS_NEEDSRELAUNCH");
-        TextMenuExt.SubHeaderExt? warning = candidates.LastOrDefault(description =>
-            DescriptionFadeVisible(description)
-            && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase)
-            && IsWarningColor(description.TextColor));
-        if (warning is not null) return warning;
-        TextMenuExt.SubHeaderExt? regularVisible = candidates.FirstOrDefault(description =>
-            DescriptionFadeVisible(description) && description.TextColor == Color.Gray);
-        if (regularVisible is not null) return regularVisible;
-        TextMenuExt.SubHeaderExt? active = candidates.FirstOrDefault(description =>
-            DescriptionFadeVisible(description)
-            && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase));
-        if (active is not null) return active;
+        WarningStateCache warningStates = WarningStates(owner, candidates);
+        for (int index = candidates.Count - 1; index >= 0; index--) {
+            TextMenuExt.SubHeaderExt candidate = candidates[index];
+            if (IsWarningCandidate(candidate, relaunch) && DescriptionFadeVisible(candidate))
+                return candidate;
+        }
+        for (int index = candidates.Count - 1; index >= 0; index--) {
+            TextMenuExt.SubHeaderExt candidate = candidates[index];
+            if (IsWarningCandidate(candidate, relaunch) && warningStates.Active.Contains(candidate))
+                return candidate;
+        }
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (DescriptionFadeVisible(candidate) && candidate.TextColor == Color.Gray)
+                return candidate;
+        }
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (DescriptionFadeVisible(candidate)
+                && !string.Equals(candidate.Title, relaunch, StringComparison.CurrentCultureIgnoreCase))
+                return candidate;
+        }
+        TextMenuExt.SubHeaderExt? sticky = warningStates.Sticky;
+        if (sticky is not null && ContainsCandidate(candidates, sticky)
+            && !string.Equals(sticky.Title, relaunch, StringComparison.CurrentCultureIgnoreCase))
+            return sticky;
         HashSet<TextMenu.Item> dynamicDescriptions = DynamicDescriptions(owner, candidates);
-        TextMenuExt.SubHeaderExt? regular = candidates.FirstOrDefault(description =>
-            description.TextColor == Color.Gray
-            && !dynamicDescriptions.Contains(description));
-        if (regular is not null) return regular;
-        TextMenuExt.SubHeaderExt? custom = candidates.FirstOrDefault(description =>
-            description is not TextMenuExt.EaseInSubHeaderExt
-            && !dynamicDescriptions.Contains(description));
-        if (custom is not null) return custom;
-        return candidates.FirstOrDefault(description =>
-            string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase));
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (candidate.TextColor == Color.Gray && !dynamicDescriptions.Contains(candidate))
+                return candidate;
+        }
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (candidate is not TextMenuExt.EaseInSubHeaderExt
+                && !dynamicDescriptions.Contains(candidate))
+                return candidate;
+        }
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (string.Equals(candidate.Title, relaunch,
+                    StringComparison.CurrentCultureIgnoreCase))
+                return candidate;
+        }
+        return null;
+    }
+
+    private static bool IsWarningCandidate(TextMenuExt.SubHeaderExt description, string relaunch) =>
+        IsWarningColor(description.TextColor)
+        && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase);
+
+    private static WarningStateCache WarningStates(TextMenu.Item owner,
+        IReadOnlyList<TextMenuExt.SubHeaderExt> candidates) {
+        WarningStateCache cache = warningStateCaches.GetValue(owner,
+            _ => new WarningStateCache());
+        Action? enter = owner.OnEnter;
+        if (!ReferenceEquals(cache.Enter, enter)) {
+            cache.Enter = enter;
+            cache.Seeded = false;
+            cache.DeferredProbe = false;
+            cache.WasSelected = false;
+            cache.Sticky = null;
+            cache.EnterControlled.Clear();
+            cache.Active.Clear();
+            if (enter is not null)
+                CollectDescriptionReferences(enter, CandidateSet(candidates),
+                    cache.EnterControlled);
+        }
+        return cache;
+    }
+
+    private static HashSet<TextMenu.Item> CandidateSet(
+        IReadOnlyList<TextMenuExt.SubHeaderExt> candidates) {
+        HashSet<TextMenu.Item> result = new(candidates.Count);
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) result.Add(candidate);
+        return result;
+    }
+
+    private void RefreshWarningStates() {
+        if (!Visible || !display || menu is null || tabs.Count == 0) return;
+        if (externalMenuOpen || textEntry is not null || inlineEditing is not null) return;
+        if (subpageStack.Count > 0) {
+            SubpageEntry entry = subpageStack[^1];
+            if (SubpageParentItems(subpageStack.Count - 1) is { } parentItems)
+                RefreshOwnerWarningState(entry.Container, parentItems, ownerSelected: true);
+            List<TextMenu.Item> items = ContainerItems(entry.Container);
+            TextMenu.Item? selected = SelectedSubpageItem(entry);
+            foreach (TextMenu.Item item in items) {
+                if (!IsSubpageEntrySelectable(entry, item)) continue;
+                RefreshOwnerWarningState(item, items, ReferenceEquals(selected, item));
+            }
+            return;
+        }
+        if (!FilteredTabIndices().Contains(selectedTab)) return;
+        ModTab tab = tabs[selectedTab];
+        foreach (TextMenu.Item item in tab.Items) {
+            if (!item.Visible || TryGetDescriptionItem(item, out _) || IsLayoutSpacer(item)) continue;
+            RefreshOwnerWarningState(item, SourceTabFor(item, tab).Items,
+                ReferenceEquals(menu.Current, item));
+        }
+    }
+
+    private static void RefreshOwnerWarningState(TextMenu.Item owner,
+        IReadOnlyList<TextMenu.Item> descriptionItems, bool ownerSelected) {
+        IReadOnlyList<TextMenuExt.SubHeaderExt> candidates =
+            DescriptionCandidates(descriptionItems, owner);
+        if (candidates.Count == 0) return;
+        WarningStateCache cache = WarningStates(owner, candidates);
+        if (cache.EnterControlled.Count == 0) return;
+        Action? enter = cache.Enter;
+        string relaunch = Dialog.Clean("MODOPTIONS_NEEDSRELAUNCH");
+        bool controlsWarning = false;
+        bool controlsRegular = false;
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (!cache.EnterControlled.Contains(candidate)) continue;
+            if (IsWarningCandidate(candidate, relaunch)) controlsWarning = true;
+            else if (IsStickyCandidate(candidate, relaunch)) controlsRegular = true;
+        }
+        bool justLeft = cache.WasSelected && !ownerSelected;
+        cache.WasSelected = ownerSelected;
+        long now = Environment.TickCount64;
+        bool probed = false;
+        if (enter is not null && (controlsWarning || controlsRegular)) {
+            if (!cache.Seeded) {
+                cache.Seeded = true;
+                cache.DeferredProbe = !ownerSelected;
+                cache.NextProbeMs = now + WarningProbeIntervalMs;
+            } else if (!ownerSelected) {
+                bool probe = false;
+                if (cache.DeferredProbe) {
+                    cache.DeferredProbe = false;
+                    probe = true;
+                } else if (controlsWarning && now >= cache.NextProbeMs) {
+                    probe = true;
+                } else if (controlsRegular && justLeft) {
+                    probe = true;
+                }
+                if (probe) {
+                    cache.NextProbeMs = now + WarningProbeIntervalMs;
+                    probed = true;
+                    try {
+                        enter();
+                    } catch (Exception exception) {
+                        Logger.LogDetailed(exception, "MicroblocksQolUtils/MaterialModOptions");
+                    }
+                }
+            }
+        }
+        TextMenuExt.SubHeaderExt? visibleRegular = null;
+        foreach (TextMenuExt.SubHeaderExt candidate in candidates) {
+            if (!cache.EnterControlled.Contains(candidate)) continue;
+            if (IsWarningCandidate(candidate, relaunch)) {
+                if (DescriptionFadeVisible(candidate)) cache.Active.Add(candidate);
+                else if (probed || ownerSelected) cache.Active.Remove(candidate);
+            } else if (visibleRegular is null && IsStickyCandidate(candidate, relaunch)
+                && DescriptionFadeVisible(candidate)) {
+                visibleRegular = candidate;
+            }
+        }
+        if (visibleRegular is not null) cache.Sticky = visibleRegular;
+        else if (ownerSelected || probed) cache.Sticky = null;
+        if (cache.Sticky is not null && !ContainsCandidate(candidates, cache.Sticky))
+            cache.Sticky = null;
+    }
+
+    private static bool IsStickyCandidate(TextMenuExt.SubHeaderExt description, string relaunch) =>
+        description.TextColor == Color.Gray
+        && !string.Equals(description.Title, relaunch, StringComparison.CurrentCultureIgnoreCase);
+
+    private static bool ContainsCandidate(IReadOnlyList<TextMenuExt.SubHeaderExt> candidates,
+        TextMenuExt.SubHeaderExt candidate) {
+        for (int index = 0; index < candidates.Count; index++) {
+            if (ReferenceEquals(candidates[index], candidate)) return true;
+        }
+        return false;
     }
 
     private static HashSet<TextMenu.Item> DynamicDescriptions(TextMenu.Item owner,
-        List<TextMenuExt.SubHeaderExt> candidates) {
+        IReadOnlyList<TextMenuExt.SubHeaderExt> candidates) {
         Delegate? change = TryGetOption(owner, out OptionSnapshot snapshot)
             ? snapshot.ChangeField?.GetValue(owner) as Delegate
             : null;
@@ -345,8 +551,7 @@ public sealed partial class MaterialModOptions {
         cache.Change = change;
         cache.Referenced.Clear();
         if (change is not null)
-            CollectDescriptionReferences(change, new HashSet<TextMenu.Item>(candidates),
-                cache.Referenced);
+            CollectDescriptionReferences(change, CandidateSet(candidates), cache.Referenced);
         return cache.Referenced;
     }
 
@@ -368,36 +573,49 @@ public sealed partial class MaterialModOptions {
         if (value is string || value is Type || value is MemberInfo || value is Delegate) return;
         if (value is IDictionary dictionary) {
             if (depth >= 2) return;
+            int count = 0;
             try {
                 foreach (DictionaryEntry entry in dictionary) {
+                    if (++count > MaxScanCollectionItems) break;
                     ScanDescriptionReferences(entry.Key, candidates, result, depth + 1);
                     ScanDescriptionReferences(entry.Value, candidates, result, depth + 1);
                 }
-            } catch {
+            } catch (Exception exception) {
+                LogScanFailure(exception);
             }
             return;
         }
         if (value is IEnumerable enumerable) {
             if (depth >= 2) return;
+            int count = 0;
             try {
-                foreach (object? entry in enumerable)
+                foreach (object? entry in enumerable) {
+                    if (++count > MaxScanCollectionItems) break;
                     ScanDescriptionReferences(entry, candidates, result, depth + 1);
-            } catch {
+                }
+            } catch (Exception exception) {
+                LogScanFailure(exception);
             }
             return;
         }
         Type type = value.GetType();
         if (type.IsPrimitive || type.IsEnum) return;
         if (depth > 0 && !type.IsValueType) return;
+        int fieldCount = 0;
         foreach (FieldInfo field in type.GetFields(
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)) {
+            if (++fieldCount > MaxScanFieldCount) break;
             if (field.FieldType.IsPrimitive || field.FieldType.IsEnum) continue;
             try {
                 ScanDescriptionReferences(field.GetValue(value), candidates, result, depth + 1);
-            } catch {
+            } catch (Exception exception) {
+                LogScanFailure(exception);
             }
         }
     }
+
+    private static void LogScanFailure(Exception exception) =>
+        Logger.LogDetailed(exception, "MicroblocksQolUtils/MaterialModOptions");
 
     private static bool IsWarningColor(Color color) =>
         color == Color.OrangeRed || color == Color.Goldenrod || color == Color.Red || color == Color.Yellow;

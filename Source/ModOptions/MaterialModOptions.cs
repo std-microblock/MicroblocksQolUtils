@@ -226,9 +226,14 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     public override void Update() {
         MaterialTouch.BeginUpdate(this);
         base.Update();
+        UpdateCore();
+        RefreshWarningStates();
+    }
+
+    private void UpdateCore() {
+        ClearDescriptionLineCache();
         RefreshExternalOverlays();
         ModOptionsLayout layout = ModOptionsLayout.Create(1f - Ease.CubeOut(ease));
-        ClearDescriptionLineCache();
         tabScroll.Update(MaxTabScroll(layout));
         if (subpageStack.Count > 0) {
             ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _, out _, out _);
