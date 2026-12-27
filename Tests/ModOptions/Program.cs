@@ -11,6 +11,9 @@ void Check(bool condition, string message) {
 List<object> Entries(params (string Label, int Value)[] pairs) =>
     pairs.Select(pair => (object)Tuple.Create(pair.Label, pair.Value)).ToList();
 
+OptionShape Shape(bool isBool = false, bool isOnOff = false, bool isSlider = false,
+    bool isIntOption = false) => new(isBool, isOnOff, isSlider, isIntOption);
+
 foreach (string value in new[] {
              "0", "42", "-5", "+7", "1.5", "1,000", "1e3", "1x", "2×", "80%", "10 fps", "1.5 ms"
          }) {
@@ -24,29 +27,34 @@ foreach (string value in new[] {
 
 Check(OptionRules.EntryValue(Tuple.Create("label", 7)) is 7, "EntryValue should read Item2");
 
-Check(OptionRules.Classify(true, false, false, null, [], []) == OptionKind.Switch,
-    "bool option should be a switch");
-Check(OptionRules.Classify(false, false, false, null, ["Off", "On"], []) == OptionKind.Dropdown,
+Check(OptionRules.Classify(Shape(isBool: true, isOnOff: true), null, ["开", "关"], [])
+        == OptionKind.Switch,
+    "OnOff should always be a switch");
+Check(OptionRules.Classify(Shape(isBool: true), null, ["Off", "On"], []) == OptionKind.Switch,
+    "boolean option with standard labels should be a switch");
+Check(OptionRules.Classify(Shape(isBool: true), null, ["Fancy", "Subtle"], []) == OptionKind.Dropdown,
+    "boolean option with custom labels should be a dropdown");
+Check(OptionRules.Classify(Shape(), null, ["Off", "On"], []) == OptionKind.Dropdown,
     "non-int option should be a dropdown");
-Check(OptionRules.Classify(false, false, true, null, ["0", "1", "2"],
+Check(OptionRules.Classify(Shape(isIntOption: true), null, ["0", "1", "2"],
         Entries(("0", 0), ("1", 1), ("2", 2))) == OptionKind.Range,
     "consecutive numeric int option should be a range");
-Check(OptionRules.Classify(false, false, true, null, ["0", "5", "10"],
+Check(OptionRules.Classify(Shape(isIntOption: true), null, ["0", "5", "10"],
         Entries(("0", 0), ("5", 5), ("10", 10))) == OptionKind.Dropdown,
     "sparse int option should be a dropdown");
-Check(OptionRules.Classify(false, false, true, null, ["Low", "Mid", "High"],
+Check(OptionRules.Classify(Shape(isIntOption: true), null, ["Low", "Mid", "High"],
         Entries(("Low", 0), ("Mid", 1), ("High", 2))) == OptionKind.Dropdown,
     "named int option should be a dropdown");
-Check(OptionRules.Classify(false, true, true, null, ["0", "1", "2"],
+Check(OptionRules.Classify(Shape(isSlider: true, isIntOption: true), null, ["0", "1", "2"],
         Entries(("0", 0), ("1", 1), ("2", 2))) == OptionKind.Range,
     "numeric slider with an unknown backing should be a range");
-Check(OptionRules.Classify(false, true, true, false, ["Low", "Mid"],
+Check(OptionRules.Classify(Shape(isSlider: true, isIntOption: true), false, ["Low", "Mid"],
         Entries(("Low", 0), ("Mid", 1))) == OptionKind.Range,
     "int-backed slider should be a range");
-Check(OptionRules.Classify(false, true, true, true, ["0", "1", "2"],
+Check(OptionRules.Classify(Shape(isSlider: true, isIntOption: true), true, ["0", "1", "2"],
         Entries(("0", 0), ("1", 1), ("2", 2))) == OptionKind.Dropdown,
     "enum-backed slider should be a dropdown");
-Check(OptionRules.Classify(false, false, true, true, ["Low", "Mid"],
+Check(OptionRules.Classify(Shape(isIntOption: true), true, ["Low", "Mid"],
         Entries(("Low", 0), ("Mid", 1))) == OptionKind.Dropdown,
     "enum-backed int option should be a dropdown");
 

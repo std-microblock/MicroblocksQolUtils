@@ -92,9 +92,11 @@ public sealed partial class MaterialModOptions {
         }
         metadata.Change = change;
         metadata.Kind = OptionRules.Classify(
-            item is TextMenu.Option<bool>,
-            item is TextMenu.Slider,
-            item is TextMenu.Option<int>,
+            new OptionShape(
+                IsBool: item is TextMenu.Option<bool>,
+                IsOnOff: item is TextMenu.OnOff,
+                IsSlider: item is TextMenu.Slider,
+                IsIntOption: item is TextMenu.Option<int>),
             OptionRules.ChangeTargetsEnum(change),
             metadata.Labels,
             metadata.Entries);
