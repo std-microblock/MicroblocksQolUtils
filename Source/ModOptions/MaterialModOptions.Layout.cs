@@ -5,14 +5,20 @@ namespace Celeste.Mod.MicroblocksQolUtils;
 
 public sealed partial class MaterialModOptions {
 
+    private const int MaxDescriptionLineEntries = 1024;
+
     private readonly record struct DescriptionLineKey(
         string Text,
         float RowWidth,
         bool Embedded,
-        bool ListRow
+        bool ListRow,
+        int FontRevision,
+        int FontScalePercent,
+        int UiScaleThousand
     );
 
-    private static readonly Dictionary<DescriptionLineKey, List<string>> descriptionLineCache = [];
+    private static readonly Dictionary<DescriptionLineKey, (List<string> Lines, bool Truncated)>
+        descriptionLineCache = [];
 
     private static void ClearDescriptionLineCache() => descriptionLineCache.Clear();
 
@@ -24,14 +30,15 @@ public sealed partial class MaterialModOptions {
     );
     private ModOptionsLayout SubpageContentLayout(ModOptionsLayout layout,
         out TextMenuExt.SubHeaderExt? description, out List<string>? descriptionLines,
-        out float descriptionHeight) {
+        out float descriptionHeight, out bool descriptionTruncated) {
         description = SubpageEntryDescription(subpageStack.Count - 1);
         descriptionLines = null;
         descriptionHeight = 0f;
+        descriptionTruncated = false;
         if (description is null) return layout;
         descriptionLines = DescriptionLines(description.Title, layout.Rows.Width, embedded: false,
-            listRow: true);
-        descriptionHeight = DescriptionHeight(descriptionLines);
+            listRow: true, out descriptionTruncated);
+        descriptionHeight = DescriptionHeight(descriptionLines, descriptionTruncated);
         MaterialRect rows = new(
             layout.Rows.X,
             layout.Rows.Y + descriptionHeight + RowGap,
@@ -47,6 +54,11 @@ public sealed partial class MaterialModOptions {
         layout.Rows.Width,
         height
     );
+
+    private static MaterialRect SubpageDescriptionDetailsRect(ModOptionsLayout layout,
+        List<string> descriptionLines, float descriptionHeight) =>
+        DescriptionDetailsRect(SubpageDescriptionRect(layout, descriptionHeight), embedded: false,
+            descriptionLines.Count);
 
     private List<RowPlacement> RowPlacements(ModOptionsLayout layout) {
         List<RowPlacement> placements = [];
@@ -172,12 +184,17 @@ public sealed partial class MaterialModOptions {
 
     private static float RowHeight(RowEntry row, float rowWidth) {
         if (row.Description is null
-            && TryGetDescriptionItem(row.Item, out TextMenuExt.SubHeaderExt? standalone))
-            return DescriptionHeight(standalone.Title, rowWidth, embedded: false, listRow: true);
+            && TryGetDescriptionItem(row.Item, out TextMenuExt.SubHeaderExt? standalone)) {
+            List<string> standaloneLines = DescriptionLines(standalone.Title, rowWidth,
+                embedded: false, listRow: true, out bool truncated);
+            return DescriptionHeight(standaloneLines, truncated);
+        }
         float height = PrimaryRowHeight(row.Item);
         if (row.Description is { } description) {
+            List<string> lines = DescriptionLines(description.Title, rowWidth,
+                embedded: true, listRow: false, out bool truncated);
             height = Math.Max(height,
-                DescribedTitleHeight + DescriptionHeight(description.Title, rowWidth, embedded: true));
+                DescribedTitleHeight + DescriptionHeight(lines, truncated));
         }
         return height;
     }
@@ -187,24 +204,87 @@ public sealed partial class MaterialModOptions {
         return StandardRowHeight;
     }
 
-    private static float DescriptionHeight(string text, float rowWidth, bool embedded, bool listRow = false) =>
-        DescriptionHeight(DescriptionLines(text, rowWidth, embedded, listRow));
-
-    private static float DescriptionHeight(List<string> lines) =>
+    private static float DescriptionHeight(List<string> lines, bool hasDetails = false) =>
         DescriptionTopPadding
         + Math.Max(1, lines.Count) * DescriptionLineHeight
+        + (hasDetails ? DescriptionDetailsGap + DescriptionDetailsHeight : 0f)
         + DescriptionBottomPadding;
 
     private static List<string> DescriptionLines(string text, float rowWidth, bool embedded,
-        bool listRow = false) {
-        DescriptionLineKey key = new(text, rowWidth, embedded, listRow);
-        if (descriptionLineCache.TryGetValue(key, out List<string>? cached)) return cached;
+        bool listRow = false) =>
+        DescriptionLines(text, rowWidth, embedded, listRow, out _);
+
+    private static List<string> DescriptionLines(string text, float rowWidth, bool embedded,
+        bool listRow, out bool truncated) {
+        DescriptionLineKey key = new(text, rowWidth, embedded, listRow,
+            SystemTtfFont.FontRevision, SystemTtfFont.FontScalePercent,
+            SystemTtfFont.UiScaleThousand);
+        if (descriptionLineCache.TryGetValue(key, out (List<string> Lines, bool Truncated) cached)) {
+            truncated = cached.Truncated;
+            return cached.Lines;
+        }
         float width = embedded
             ? Math.Max(80f, rowWidth - RowTextOffset - 456f)
             : Math.Max(80f, rowWidth - (listRow ? 0f : 24f) - 62f);
-        List<string> lines = MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4);
-        descriptionLineCache[key] = lines;
+        List<string> lines = MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4,
+            out truncated);
+        if (descriptionLineCache.Count >= MaxDescriptionLineEntries) descriptionLineCache.Clear();
+        descriptionLineCache[key] = (lines, truncated);
         return lines;
+    }
+
+    private static MaterialRect DescriptionDetailsRect(MaterialRect rowRect, bool embedded,
+        int lineCount) {
+        float x = rowRect.X + (embedded ? RowTextOffset : 42f);
+        float top = rowRect.Y + (embedded ? DescribedTitleHeight : 0f);
+        float y = top + DescriptionTopPadding + lineCount * DescriptionLineHeight
+            + DescriptionDetailsGap;
+        return new MaterialRect(x, y, DescriptionDetailsWidth, DescriptionDetailsHeight);
+    }
+
+    private bool TryGetDescriptionDetails(RowPlacement placement, float rowWidth,
+        out TextMenuExt.SubHeaderExt? description, out MaterialRect rect) {
+        TextMenuExt.SubHeaderExt target;
+        bool embedded;
+        if (placement.Description is not null) {
+            target = placement.Description;
+            embedded = true;
+        } else if (TryGetDescriptionItem(placement.Item, out TextMenuExt.SubHeaderExt? standalone)) {
+            target = standalone;
+            embedded = false;
+        } else {
+            description = null;
+            rect = default;
+            return false;
+        }
+        List<string> lines = DescriptionLines(target.Title, rowWidth, embedded,
+            listRow: !embedded, out bool truncated);
+        if (!truncated) {
+            description = null;
+            rect = default;
+            return false;
+        }
+        description = target;
+        rect = DescriptionDetailsRect(placement.Rect, embedded, lines.Count);
+        return true;
+    }
+
+    private bool TryGetDescriptionDetails(TextMenu.Item item, ModOptionsLayout layout,
+        out TextMenuExt.SubHeaderExt? description, out MaterialRect rect) {
+        if (!TryGetRowPlacement(layout, item, out RowPlacement placement)) {
+            description = null;
+            rect = default;
+            return false;
+        }
+        return TryGetDescriptionDetails(placement, layout.Rows.Width, out description, out rect);
+    }
+
+    private static float DescriptionOverlayMaxScroll(DescriptionOverlayState overlay,
+        ModOptionsLayout layout) {
+        MaterialRect body = layout.DescriptionOverlayBody;
+        return Math.Max(0f,
+            overlay.Lines.Count * DescriptionOverlayLineHeight
+            + DescriptionOverlayPadding * 2f - body.Height);
     }
 
     private static string ItemKey(TextMenu.Item item) =>

@@ -135,10 +135,18 @@ public sealed partial class MaterialModOptions {
         ActivateItem(item);
     }
 
-    private static void HandleRowAltPressed(TextMenu.Item? item) {
-        if (item?.OnAltPressed is null || !Input.MenuJournal.Pressed) return;
-        item.OnAltPressed();
-        ConsumeMenuButton(Input.MenuJournal);
+    private bool HandleRowSecondaryAction(TextMenu.Item? item, ModOptionsLayout layout) {
+        if (item is null || !Input.MenuJournal.Pressed) return false;
+        if (item.OnAltPressed is not null) {
+            item.OnAltPressed();
+            ConsumeMenuButton(Input.MenuJournal);
+            return true;
+        }
+        if (TryGetDescriptionDetails(item, layout, out TextMenuExt.SubHeaderExt? description, out _)) {
+            OpenDescriptionOverlay(item, description!);
+            return true;
+        }
+        return false;
     }
 
     private static bool SetIntSliderValue(TextMenu.Item item, IntSliderSnapshot slider, int value,
@@ -199,14 +207,29 @@ public sealed partial class MaterialModOptions {
         }
 
         RowPlacement? placement = RowAt(mouse, layout);
-        if (placement is null || !placement.Value.Item.Hoverable) return;
+        if (placement is null) return;
+        if (!placement.Value.Item.Hoverable) {
+            TryOpenDescriptionDetails(placement.Value, mouse);
+            return;
+        }
         SelectItem(placement.Value.Item);
         if (!MaterialTouch.PressedLeftButton) return;
         ActivateRowMouse(placement.Value.Item, placement.Value, mouse, handleFavorite: true);
     }
 
+    private bool TryOpenDescriptionDetails(RowPlacement placement, Vector2 mouse) {
+        if (!MaterialTouch.PressedLeftButton) return false;
+        if (!TryGetDescriptionDetails(placement, placement.Rect.Width,
+                out TextMenuExt.SubHeaderExt? description, out MaterialRect detailsRect)
+            || !detailsRect.Contains(mouse)) return false;
+        OpenDescriptionOverlay(placement.Item, description!);
+        motion.Pulse(DescriptionDetailsKey(placement.Item), mouse);
+        return true;
+    }
+
     private void ActivateRowMouse(TextMenu.Item item, RowPlacement placement, Vector2 mouse,
         bool handleFavorite) {
+        if (TryOpenDescriptionDetails(placement, mouse)) return;
         if (handleFavorite && CanFavorite(item)
             && FavoriteRect(PrimaryRect(placement)).Contains(mouse)) {
             ToggleFavorite(item);
@@ -461,6 +484,17 @@ public sealed partial class MaterialModOptions {
             motion.Update([]);
             return;
         }
+        if (descriptionOverlay is not null) {
+            List<MaterialInteractionTarget> descriptionTargets = [
+                new MaterialInteractionTarget("mod-options.description.close",
+                    layout.DescriptionOverlayClose),
+                new MaterialInteractionTarget("mod-options.description.body",
+                    layout.DescriptionOverlayBody)
+            ];
+            MaterialTouch.Publish(this, descriptionTargets, TouchContext + ":description-overlay");
+            motion.Update(descriptionTargets);
+            return;
+        }
         if (subpageStack.Count > 0) {
             if (dropdownItem is not null) {
                 MaterialTouch.Publish(this, [], TouchContext);
@@ -468,10 +502,17 @@ public sealed partial class MaterialModOptions {
                 return;
             }
             SubpageEntry entry = subpageStack[^1];
-            ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _, out _, out _);
+            ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _,
+                out List<string>? descriptionLines, out float descriptionHeight,
+                out bool descriptionTruncated);
             List<MaterialInteractionTarget> subpageTargets = [];
             AppendTabInteractions(subpageTargets, layout, includePins: false);
             subpageTargets.Add(new MaterialInteractionTarget("mod-options.subpage.back", layout.SubpageBack));
+            if (descriptionTruncated && descriptionLines is not null) {
+                subpageTargets.Add(new MaterialInteractionTarget(
+                    DescriptionDetailsKey(entry.Container),
+                    SubpageDescriptionDetailsRect(layout, descriptionLines, descriptionHeight)));
+            }
             MaterialRect searchRect = layout.SubpageSearch(HasSubpageVariants(entry));
             subpageTargets.Add(new MaterialInteractionTarget("mod-options.subpage.search", searchRect,
                 Focused: searchTarget == SearchTarget.Subpage, TouchKind: "text",
@@ -531,10 +572,17 @@ public sealed partial class MaterialModOptions {
         TextMenu.Item? selected, bool includeFavorites) {
         if (menu is null || tabs.Count == 0) return;
         foreach (RowPlacement placement in RowPlacements(layout)) {
-            if (!placement.Item.Hoverable) continue;
             if (placement.Rect.Bottom < layout.Rows.Y || placement.Rect.Y > layout.Rows.Bottom) continue;
-            targets.Add(new MaterialInteractionTarget(ItemKey(placement.Item), placement.Rect,
-                Focused: selected == placement.Item));
+            bool hoverable = placement.Item.Hoverable;
+            if (hoverable) {
+                targets.Add(new MaterialInteractionTarget(ItemKey(placement.Item), placement.Rect,
+                    Focused: selected == placement.Item));
+            }
+            if (TryGetDescriptionDetails(placement, layout.Rows.Width, out _, out MaterialRect detailsRect)) {
+                targets.Add(new MaterialInteractionTarget(DescriptionDetailsKey(placement.Item),
+                    detailsRect));
+            }
+            if (!hoverable) continue;
             if (TryGetStringSetting(placement.Item, out StringSettingEntry? stringSetting)) {
                 // Only touch input uses the "text" target.
                 targets.Add(new MaterialInteractionTarget(ItemKey(placement.Item) + ".text",

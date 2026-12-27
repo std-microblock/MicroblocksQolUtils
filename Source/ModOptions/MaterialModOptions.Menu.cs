@@ -8,6 +8,8 @@ public sealed partial class MaterialModOptions {
 
     private void BuildMenu(bool inGame) {
         DetachMenu();
+        ClearDescriptionLineCache();
+        MaterialText.ClearCache();
         tabs.Clear();
         sourceTabs.Clear();
         naturalVisibility.Clear();
@@ -301,6 +303,7 @@ public sealed partial class MaterialModOptions {
 
     private void DetachMenu() {
         if (menu is null) return;
+        CloseDescriptionOverlay(playSound: false);
         CloseSubpage(playSound: false);
         if (menu.Scene is not null) menu.RemoveSelf();
         menu = null;

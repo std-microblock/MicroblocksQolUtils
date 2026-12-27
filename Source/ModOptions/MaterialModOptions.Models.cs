@@ -86,6 +86,14 @@ public sealed partial class MaterialModOptions {
         public TextEditBuffer Search { get; } = new("", SearchTextLimit);
     }
 
+    private sealed class DescriptionOverlayState(
+        TextMenu.Item owner, TextMenuExt.SubHeaderExt description, List<string> lines) {
+        public TextMenu.Item Owner { get; } = owner;
+        public TextMenuExt.SubHeaderExt Description { get; } = description;
+        public List<string> Lines { get; } = lines;
+        public MaterialScrollController Scroll { get; } = new();
+    }
+
     private enum CloseDestination {
         None,
         PauseMenu,
@@ -157,6 +165,29 @@ public sealed partial class MaterialModOptions {
             ContentHeader.Center.Y - 23f,
             300f,
             46f
+        );
+
+        public MaterialRect DescriptionOverlayPanel => Content.Inset(18f, 18f, 18f, 18f);
+
+        public MaterialRect DescriptionOverlayHeader => new(
+            DescriptionOverlayPanel.X + 28f,
+            DescriptionOverlayPanel.Y + 18f,
+            DescriptionOverlayPanel.Width - 128f,
+            56f
+        );
+
+        public MaterialRect DescriptionOverlayClose => new(
+            DescriptionOverlayPanel.Right - 68f,
+            DescriptionOverlayPanel.Y + 22f,
+            44f,
+            44f
+        );
+
+        public MaterialRect DescriptionOverlayBody => new(
+            DescriptionOverlayPanel.X + 32f,
+            DescriptionOverlayHeader.Bottom + 12f,
+            DescriptionOverlayPanel.Width - 64f,
+            DescriptionOverlayPanel.Bottom - (DescriptionOverlayHeader.Bottom + 12f) - 26f
         );
     }
 }

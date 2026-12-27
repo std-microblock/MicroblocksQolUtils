@@ -91,7 +91,7 @@ public sealed partial class MaterialModOptions {
         if (subpageStack.Count == 0 || menu is null) return;
         SubpageEntry entry = subpageStack[^1];
         ModOptionsLayout contentLayout = SubpageContentLayout(layout, out var description,
-            out var descriptionLines, out float descriptionHeight);
+            out var descriptionLines, out float descriptionHeight, out bool descriptionTruncated);
         TabVisual visual = TabVisualFor(tabs[selectedTab], palette);
         MaterialSplitPageChrome.RenderContentSurface(layout.Content, palette, alpha);
         RenderSubpageNav(layout, entry, visual, palette, alpha);
@@ -113,6 +113,11 @@ public sealed partial class MaterialModOptions {
             RenderDescription(description,
                 SubpageDescriptionRect(layout, descriptionHeight),
                 palette, alpha, embedded: false, listRow: true, lines: descriptionLines);
+            if (descriptionTruncated) {
+                RenderDescriptionDetailsButton(
+                    SubpageDescriptionDetailsRect(layout, descriptionLines, descriptionHeight),
+                    entry.Container, visual.Accent, palette, alpha);
+            }
         }
         RenderRowScrollbar(contentLayout, entry.Scroll, MaxRowScroll(contentLayout), palette, alpha);
     }
@@ -135,7 +140,15 @@ public sealed partial class MaterialModOptions {
             bool selected = selectedItem == item && item.Hoverable;
             if (placement.Description is null
                 && TryGetDescriptionItem(item, out TextMenuExt.SubHeaderExt? standalone)) {
-                RenderDescription(standalone, rect, palette, alpha, embedded: false, listRow: true);
+                List<string> standaloneLines = DescriptionLines(standalone.Title, rect.Width,
+                    embedded: false, listRow: true, out bool standaloneTruncated);
+                RenderDescription(standalone, rect, palette, alpha, embedded: false, listRow: true,
+                    lines: standaloneLines);
+                if (standaloneTruncated) {
+                    RenderDescriptionDetailsButton(
+                        DescriptionDetailsRect(rect, embedded: false, standaloneLines.Count),
+                        item, accent, palette, alpha);
+                }
                 continue;
             }
             if (item is TextMenu.SubHeader header) {
@@ -168,10 +181,17 @@ public sealed partial class MaterialModOptions {
                     hasDescription ? primary.Y + DescribedTitleHeight / 2f : primary.Center.Y), selected);
             }
             if (placement.Description is { } description) {
+                List<string> descriptionLines = DescriptionLines(description.Title, rect.Width,
+                    embedded: true, listRow: false, out bool descriptionTruncated);
                 RenderDescription(description,
                     new MaterialRect(rect.X, rect.Y + DescribedTitleHeight,
                         rect.Width, rect.Bottom - rect.Y - DescribedTitleHeight),
-                    palette, alpha, embedded: true);
+                    palette, alpha, embedded: true, lines: descriptionLines);
+                if (descriptionTruncated) {
+                    RenderDescriptionDetailsButton(
+                        DescriptionDetailsRect(rect, embedded: true, descriptionLines.Count),
+                        item, accent, palette, alpha);
+                }
             }
         }
     }
@@ -583,7 +603,7 @@ public sealed partial class MaterialModOptions {
         TextMenu.Item? item = dropdownItem;
         if (item is null || !TryGetOption(item, out OptionSnapshot option)) return;
         if (subpageStack.Count > 0)
-            layout = SubpageContentLayout(layout, out _, out _, out _);
+            layout = SubpageContentLayout(layout, out _, out _, out _, out _);
         MaterialRect dropdown = DropdownRect(layout, item, option.Options.Count);
         MaterialUi.RoundedRect(dropdown.X, dropdown.Y + 5f, dropdown.Width, dropdown.Height, 18f,
             Color.Black * (0.24f * alpha));

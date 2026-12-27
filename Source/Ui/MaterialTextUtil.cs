@@ -36,16 +36,26 @@ internal static class MaterialTextUtil {
         float scale,
         int maxLines,
         UiFontWeight weight = UiFontWeight.Regular
+    ) => WrapLines(value, maxWidth, scale, maxLines, out _, weight);
+
+    public static List<string> WrapLines(
+        string value,
+        float maxWidth,
+        float scale,
+        int maxLines,
+        out bool truncated,
+        UiFontWeight weight = UiFontWeight.Regular
     ) {
         List<string> lines = [];
+        truncated = false;
         if (string.IsNullOrWhiteSpace(value) || maxWidth <= 0f || maxLines <= 0) return lines;
-        bool truncated = false;
+        bool wasTruncated = false;
         foreach (string paragraph in value.Replace("\r", "").Split('\n')) {
             string remaining = paragraph.Trim();
             if (remaining.Length == 0) continue;
             while (remaining.Length > 0) {
                 if (lines.Count >= maxLines) {
-                    truncated = true;
+                    wasTruncated = true;
                     break;
                 }
                 if (MaterialText.MeasureVisible(remaining, scale, weight).X <= maxWidth) {
@@ -69,11 +79,12 @@ internal static class MaterialTextUtil {
                 lines.Add(prefix[..take].TrimEnd());
                 remaining = remaining[take..].TrimStart();
             }
-            if (truncated) break;
+            if (wasTruncated) break;
         }
-        if (truncated && lines.Count > 0) {
+        if (wasTruncated && lines.Count > 0) {
             lines[^1] = Ellipsize(lines[^1] + Ellipsis, maxWidth, scale, weight);
         }
+        truncated = wasTruncated;
         return lines;
     }
 

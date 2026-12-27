@@ -22,6 +22,12 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     private const float DescriptionScale = 0.32f;
     private const float DescriptionTopPadding = 8f;
     private const float DescriptionBottomPadding = 8f;
+    private const float DescriptionDetailsHeight = 30f;
+    private const float DescriptionDetailsGap = 6f;
+    private const float DescriptionDetailsWidth = 230f;
+    private const float DescriptionOverlayScale = 0.34f;
+    private const float DescriptionOverlayLineHeight = 32f;
+    private const float DescriptionOverlayPadding = 10f;
     private const float RowTextOffset = 58f;
     // Error text uses a lighter tone than the border.
     private static readonly Color ErrorTextColor = new(255, 180, 171);
@@ -63,6 +69,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     private readonly MaterialScrollViewport tabViewport = new("mqol-mod-options-tabs");
     private readonly MaterialScrollViewport rowViewport = new("mqol-mod-options-rows");
     private readonly MaterialScrollViewport subpageViewport = new("mqol-mod-options-subpage");
+    private readonly MaterialScrollViewport descriptionOverlayViewport = new("mqol-mod-options-description-overlay");
     private readonly MaterialMotionController motion = new();
     private readonly List<SubpageEntry> subpageStack = [];
 
@@ -84,6 +91,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     private int savedItemOrdinal = -1;
     private TextMenu.Item? dropdownItem;
     private TextMenu.Item? draggedSlider;
+    private DescriptionOverlayState? descriptionOverlay;
     private int keyboardSliderDirection;
     private float keyboardSliderHold;
     private float keyboardSliderAccumulator;
@@ -175,6 +183,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
         inputDelay = 0.18f;
         closeDestination = CloseDestination.None;
         saveStarted = false;
+        CloseDescriptionOverlay(playSound: false);
         CloseSubpage(playSound: false);
         BuildMenu(inGame: false);
         AttachMenu();
@@ -219,6 +228,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
         tabViewport.Dispose();
         rowViewport.Dispose();
         subpageViewport.Dispose();
+        descriptionOverlayViewport.Dispose();
         motion.Dispose();
         base.Removed(scene);
     }
@@ -231,12 +241,11 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     }
 
     private void UpdateCore() {
-        ClearDescriptionLineCache();
         RefreshExternalOverlays();
         ModOptionsLayout layout = ModOptionsLayout.Create(1f - Ease.CubeOut(ease));
         tabScroll.Update(MaxTabScroll(layout));
         if (subpageStack.Count > 0) {
-            ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _, out _, out _);
+            ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _, out _, out _, out _);
             subpageStack[^1].Scroll.Update(MaxRowScroll(contentLayout));
         } else {
             rowScroll.Update(MaxRowScroll(layout));
@@ -275,7 +284,10 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
             return;
         }
         if (inlineEditing is not null) {
-            if (UpdateInlineEdit(layout)) {
+            ModOptionsLayout inlineLayout = subpageStack.Count > 0
+                ? SubpageContentLayout(layout, out _, out _, out _, out _)
+                : layout;
+            if (UpdateInlineEdit(inlineLayout)) {
                 menu.Focused = false;
                 return;
             }
@@ -283,6 +295,12 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
             skipClickAfterInlineExit = true;
         }
         bool acceptsInput = pauseLevel is not null || Selected && Focused;
+        if (descriptionOverlay is not null) {
+            CancelSliderDrag();
+            menu.Focused = false;
+            if (acceptsInput && inputDelay <= 0f) UpdateDescriptionOverlay(layout);
+            return;
+        }
         if (subpageStack.Count > 0) {
             menu.Focused = false;
             if (!acceptsInput || inputDelay > 0f) {
@@ -374,15 +392,16 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
             FinishSubpageOpenFrame();
             return;
         }
-        HandleRowAltPressed(menu.Current);
+        HandleRowSecondaryAction(menu.Current, layout);
         int previousSelection = menu.Selection;
-        if (rowNavigationHandled) menu.Focused = false;
+        bool suppressMenuInput = rowNavigationHandled;
+        if (suppressMenuInput) menu.Focused = false;
         if (menu.Current is TextMenuExt.OptionSubMenu) {
             ConsumeMenuButton(Input.MenuLeft);
             ConsumeMenuButton(Input.MenuRight);
         }
         menu.Update();
-        if (rowNavigationHandled) menu.Focused = true;
+        if (suppressMenuInput) menu.Focused = true;
         if (menu.Current is { } expanded && IsCompositeMenu(expanded) && IsExpandedComposite(expanded)) {
             AdoptExpandedSubpage(expanded);
             FinishSubpageOpenFrame();
@@ -417,6 +436,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
         if (subpageStack.Count > 0) RenderSubpage(layout, palette, alpha);
         else RenderRows(layout, palette, alpha);
         if (dropdownItem is not null) RenderDropdown(layout, palette, alpha);
+        if (descriptionOverlay is not null) RenderDescriptionOverlay(layout, palette, alpha);
     }
 
     void IMaterialCursorOverlay.RenderCursorOverlay() {
@@ -429,6 +449,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     private void BeginClose(CloseDestination destination) {
         if (pauseLevel is null || closeDestination != CloseDestination.None) return;
         CloseDropdown(playSound: false);
+        CloseDescriptionOverlay(playSound: false);
         CloseSubpage(playSound: false);
         closeDestination = destination;
         display = false;

@@ -20,7 +20,11 @@ public sealed partial class MaterialModOptions {
             ConsumeSubpageInput();
             return;
         }
-        ModOptionsLayout contentLayout = SubpageContentLayout(layout, out _, out _, out _);
+        ModOptionsLayout contentLayout = SubpageContentLayout(layout, out var description,
+            out var descriptionLines, out float descriptionHeight, out bool descriptionTruncated);
+        MaterialRect? descriptionDetails = descriptionTruncated && descriptionLines is not null
+            ? SubpageDescriptionDetailsRect(layout, descriptionLines, descriptionHeight)
+            : null;
         if (dropdownItem is not null) {
             CancelSliderDrag();
             UpdateDropdown(contentLayout);
@@ -45,7 +49,7 @@ public sealed partial class MaterialModOptions {
         }
         TextMenu.Item? current = SelectedSubpageItem(entry);
         bool typing = current is TextMenuExt.TextBox { Typing: true };
-        if (!typing) UpdateSubpageKeyboard(entry);
+        if (!typing) UpdateSubpageKeyboard(contentLayout, entry, description, descriptionDetails);
         if (subpageStack.Count == 0) {
             ConsumeSubpageInput();
             return;
@@ -55,7 +59,7 @@ public sealed partial class MaterialModOptions {
             ConsumeSubpageInput();
             return;
         }
-        UpdateSubpageMouse(contentLayout, entry);
+        UpdateSubpageMouse(contentLayout, entry, description, descriptionDetails);
         if (subpageStack.Count == 0) {
             ConsumeSubpageInput();
             return;
@@ -122,18 +126,19 @@ public sealed partial class MaterialModOptions {
         return true;
     }
 
-    private void UpdateSubpageKeyboard(SubpageEntry entry) {
+    private void UpdateSubpageKeyboard(ModOptionsLayout layout, SubpageEntry entry,
+        TextMenuExt.SubHeaderExt? description, MaterialRect? descriptionDetails) {
         bool confirm = RowConfirmPressed();
         if (!confirm && SubpageCancelPressed()) {
             PopSubpage();
             return;
         }
-        if (Input.MenuDown.Pressed
-            && (!Input.MenuDown.Repeating || SubpageCanMove(entry, 1))) {
-            MoveSubpageSelection(entry, 1);
-        } else if (Input.MenuUp.Pressed
-            && (!Input.MenuUp.Repeating || SubpageCanMove(entry, -1))) {
-            MoveSubpageSelection(entry, -1);
+        if (Input.MenuDown.Pressed) {
+            if (!Input.MenuDown.Repeating || SubpageCanMove(entry, 1))
+                MoveSubpageSelection(entry, 1);
+        } else if (Input.MenuUp.Pressed) {
+            if (!Input.MenuUp.Repeating || SubpageCanMove(entry, -1))
+                MoveSubpageSelection(entry, -1);
         }
         if (subpageStack.Count == 0 || !ReferenceEquals(subpageStack[^1], entry)) return;
 
@@ -145,17 +150,22 @@ public sealed partial class MaterialModOptions {
                 MoveSubpageSelection(entry, 1);
                 optionSubMenu.OnPressed?.Invoke();
             }
-            HandleRowAltPressed(optionSubMenu);
+            bool handled = HandleRowSecondaryAction(optionSubMenu, layout);
+            if (!handled && Input.MenuJournal.Pressed && description is { } parentDescription
+                && descriptionDetails is not null) {
+                OpenDescriptionOverlay(optionSubMenu, parentDescription);
+            }
             return;
         }
         if (current is null) return;
         HandleRowLeftRightKeyboard(current);
         if (subpageStack.Count == 0 || !ReferenceEquals(subpageStack[^1], entry)) return;
         if (confirm) ActivateRowKeyboard(current, RowGamepadConfirm());
-        HandleRowAltPressed(current);
+        HandleRowSecondaryAction(current, layout);
     }
 
-    private void UpdateSubpageMouse(ModOptionsLayout layout, SubpageEntry entry) {
+    private void UpdateSubpageMouse(ModOptionsLayout layout, SubpageEntry entry,
+        TextMenuExt.SubHeaderExt? description, MaterialRect? descriptionDetails) {
         Vector2 mouse = MaterialTouch.Position;
         if (draggedSlider is not null) {
             UpdateSliderDrag(layout, mouse);
@@ -176,6 +186,12 @@ public sealed partial class MaterialModOptions {
             return;
         }
         if (MaterialTouch.PressedLeftButton) {
+            if (description is { } parentDescription && descriptionDetails is { } parentDetails
+                && parentDetails.Contains(mouse)) {
+                OpenDescriptionOverlay(entry.Container, parentDescription);
+                motion.Pulse(DescriptionDetailsKey(entry.Container), mouse);
+                return;
+            }
             if (layout.SubpageBack.Contains(mouse)) {
                 PopSubpage();
                 return;
@@ -205,7 +221,11 @@ public sealed partial class MaterialModOptions {
             }
         }
         RowPlacement? placement = RowAt(mouse, layout);
-        if (placement is null || !placement.Value.Item.Hoverable) return;
+        if (placement is null) return;
+        if (!placement.Value.Item.Hoverable) {
+            TryOpenDescriptionDetails(placement.Value, mouse);
+            return;
+        }
         SelectSubpageItemByItem(entry, placement.Value.Item);
         if (!ReferenceEquals(subpageStack[^1], entry)) return;
         if (!MaterialTouch.PressedLeftButton) return;

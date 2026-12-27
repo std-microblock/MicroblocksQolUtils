@@ -20,6 +20,7 @@ public sealed partial class MaterialModOptions {
     private void SelectTab(int index, bool playSound = true) {
         if (tabs.Count == 0) return;
         CloseDropdown(playSound: false);
+        CloseDescriptionOverlay(playSound: false);
         CloseSubpage(playSound: false);
         SaveTabState();
         selectedTab = Math.Clamp(index, 0, tabs.Count - 1);
