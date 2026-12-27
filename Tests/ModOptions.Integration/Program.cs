@@ -1,6 +1,8 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Celeste;
 using Celeste.Mod.MicroblocksQolUtils;
+using Celeste.Mod.UI;
 
 int assertions = 0;
 void Check(bool condition, string message) {
@@ -72,6 +74,34 @@ mutable.Values.Add(Tuple.Create("On", 1));
 (string Kind, string[] Labels) refreshed = Snapshot(mutable);
 Check(refreshed.Kind == "Dropdown", "cached kind did not follow a resized value list");
 Check(string.Join(',', refreshed.Labels) == "Off,On", "cached labels did not follow a resized value list");
+
+var extractStringExit = optionsType.GetMethod("ExtractStringExitCallback", PrivateStatic)!;
+Type optionStringType = typeof(OuiModOptionString);
+var onExitField = optionStringType.GetField("OnExit",
+    BindingFlags.Instance | BindingFlags.NonPublic)!;
+MethodInfo initDefault = optionStringType.GetMethods(
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+    .First(method => method.Name == "Init" && method.IsGenericMethodDefinition
+        && method.GetParameters().Length == 4)
+    .MakeGenericMethod(typeof(OuiModOptions));
+MethodInfo initWithExit = optionStringType.GetMethods(
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+    .First(method => method.Name == "Init" && method.IsGenericMethodDefinition
+        && method.GetParameters().Length == 5)
+    .MakeGenericMethod(typeof(OuiModOptions));
+
+object defaultOption = RuntimeHelpers.GetUninitializedObject(optionStringType);
+initDefault.Invoke(defaultOption, ["x", (Action<string>)(_ => { }), 10, 1]);
+Action<bool>? defaultExit = (Action<bool>?)onExitField.GetValue(defaultOption);
+Check((Action<bool>?)extractStringExit.Invoke(null, [defaultExit]) is null,
+    "default Init<T> navigation callback should not be treated as a user OnExit");
+
+object userOption = RuntimeHelpers.GetUninitializedObject(optionStringType);
+Action<bool> userExit = _ => { };
+initWithExit.Invoke(userOption, ["x", (Action<string>)(_ => { }), userExit, 10, 1]);
+Action<bool>? wrappedExit = (Action<bool>?)onExitField.GetValue(userOption);
+Check(ReferenceEquals(extractStringExit.Invoke(null, [wrappedExit]), userExit),
+    "user OnExit callback should be unwrapped from the navigation wrapper");
 
 Console.WriteLine($"ModOptions integration tests passed ({assertions} assertions)");
 

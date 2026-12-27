@@ -5,16 +5,53 @@ namespace Celeste.Mod.MicroblocksQolUtils;
 
 public sealed partial class MaterialModOptions {
 
+    private readonly record struct DescriptionLineKey(
+        string Text,
+        float RowWidth,
+        bool Embedded,
+        bool ListRow
+    );
+
+    private static readonly Dictionary<DescriptionLineKey, List<string>> descriptionLineCache = [];
+
+    private static void ClearDescriptionLineCache() => descriptionLineCache.Clear();
+
     private static MaterialRect TextControlRect(MaterialRect rect) => new(
         rect.Right - 504f,
         rect.Center.Y - 24f,
         480f,
         48f
     );
+    private ModOptionsLayout SubpageContentLayout(ModOptionsLayout layout,
+        out TextMenuExt.SubHeaderExt? description, out List<string>? descriptionLines,
+        out float descriptionHeight) {
+        description = SubpageEntryDescription(subpageStack.Count - 1);
+        descriptionLines = null;
+        descriptionHeight = 0f;
+        if (description is null) return layout;
+        descriptionLines = DescriptionLines(description.Title, layout.Rows.Width, embedded: false,
+            listRow: true);
+        descriptionHeight = DescriptionHeight(descriptionLines);
+        MaterialRect rows = new(
+            layout.Rows.X,
+            layout.Rows.Y + descriptionHeight + RowGap,
+            layout.Rows.Width,
+            Math.Max(0f, layout.Rows.Height - descriptionHeight - RowGap)
+        );
+        return layout with { Rows = rows };
+    }
+
+    private static MaterialRect SubpageDescriptionRect(ModOptionsLayout layout, float height) => new(
+        layout.Rows.X,
+        layout.Rows.Y,
+        layout.Rows.Width,
+        height
+    );
+
     private List<RowPlacement> RowPlacements(ModOptionsLayout layout) {
         List<RowPlacement> placements = [];
-        float y = layout.Rows.Y - rowScroll.Offset;
-        foreach (RowEntry row in VisibleRows()) {
+        float y = layout.Rows.Y - ActiveRowScroll.Offset;
+        foreach (RowEntry row in ActiveRows()) {
             float height = RowHeight(row, layout.Rows.Width);
             placements.Add(new RowPlacement(row.Item, row.Description,
                 new MaterialRect(layout.Rows.X, y, layout.Rows.Width, height)));
@@ -24,43 +61,15 @@ public sealed partial class MaterialModOptions {
     }
 
     private float MaxRowScroll(ModOptionsLayout layout) {
-        if (tabs.Count == 0) return 0f;
         float height = 0f;
         int count = 0;
-        foreach (RowEntry row in VisibleRows()) {
+        foreach (RowEntry row in ActiveRows()) {
             height += RowHeight(row, layout.Rows.Width);
             count++;
         }
         height += Math.Max(0, count - 1) * RowGap;
         return Math.Max(0f, height - layout.Rows.Height);
     }
-
-    private float MaxCompositePopupScroll(ModOptionsLayout layout) {
-        if (compositePopupItem is not { } root) return 0f;
-        float rootHeight = root.Height();
-        float itemHeight = Math.Max(ActiveFont.LineHeight, rootHeight);
-        float contentHeight = (itemHeight - rootHeight) * 0.5f + rootHeight;
-        if (PopupDescription(layout, root) is { } description) {
-            contentHeight += CompositePopupDescriptionGap + description.Height;
-        }
-        return Math.Max(0f, contentHeight - CompositePopupBody(layout).Height);
-    }
-
-    private PopupDescriptionLayout? PopupDescription(ModOptionsLayout layout, TextMenu.Item root) {
-        if (popupDescriptionLayout is { } cached) return cached;
-        if (tabs.Count == 0) return null;
-        TextMenuExt.EaseInSubHeaderExt? description =
-            SelectDescription(SourceTabFor(root, tabs[selectedTab]), root);
-        if (description is null) return null;
-        float width = CompositePopupDescriptionWidth(layout);
-        List<string> lines = DescriptionLines(description.Title, width, embedded: false);
-        PopupDescriptionLayout result = new(description, lines, width, DescriptionHeight(lines));
-        popupDescriptionLayout = result;
-        return result;
-    }
-
-    private static float CompositePopupDescriptionWidth(ModOptionsLayout layout) =>
-        Math.Max(160f, CompositePopupBody(layout).Width - 48f);
 
     private float MaxTabScroll(ModOptionsLayout layout) {
         int count = FilteredTabIndices().Count;
@@ -140,17 +149,6 @@ public sealed partial class MaterialModOptions {
         44f
     );
 
-    private static MaterialRect CompositePopupRect(ModOptionsLayout layout) =>
-        layout.Frame.Inset(126f, 54f, 126f, 58f);
-
-    private static MaterialRect CompositePopupBody(ModOptionsLayout layout) =>
-        CompositePopupRect(layout).Inset(42f, 92f, 54f, 52f);
-
-    private static MaterialRect CompositePopupCloseRect(ModOptionsLayout layout) {
-        MaterialRect popup = CompositePopupRect(layout);
-        return new MaterialRect(popup.Right - 70f, popup.Y + 20f, 46f, 46f);
-    }
-
     private static MaterialRect TabPinRect(MaterialRect rect) => new(
         rect.Right - 44f,
         rect.Center.Y - 20f,
@@ -173,7 +171,8 @@ public sealed partial class MaterialModOptions {
     );
 
     private static float RowHeight(RowEntry row, float rowWidth) {
-        if (row.Item is TextMenuExt.EaseInSubHeaderExt standalone && row.Description is null)
+        if (row.Description is null
+            && TryGetDescriptionItem(row.Item, out TextMenuExt.SubHeaderExt? standalone))
             return DescriptionHeight(standalone.Title, rowWidth, embedded: false, listRow: true);
         float height = PrimaryRowHeight(row.Item);
         if (row.Description is { } description) {
@@ -198,10 +197,14 @@ public sealed partial class MaterialModOptions {
 
     private static List<string> DescriptionLines(string text, float rowWidth, bool embedded,
         bool listRow = false) {
+        DescriptionLineKey key = new(text, rowWidth, embedded, listRow);
+        if (descriptionLineCache.TryGetValue(key, out List<string>? cached)) return cached;
         float width = embedded
             ? Math.Max(80f, rowWidth - RowTextOffset - 456f)
             : Math.Max(80f, rowWidth - (listRow ? 0f : 24f) - 62f);
-        return MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4);
+        List<string> lines = MaterialTextUtil.WrapLines(text, width, DescriptionScale, 4);
+        descriptionLineCache[key] = lines;
+        return lines;
     }
 
     private static string ItemKey(TextMenu.Item item) =>

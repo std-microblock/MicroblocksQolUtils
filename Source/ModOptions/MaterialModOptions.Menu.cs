@@ -255,7 +255,7 @@ public sealed partial class MaterialModOptions {
 
     private static bool CanFavorite(TextMenu.Item item) =>
         item is not TextMenu.SubHeader
-        && item is not TextMenuExt.EaseInSubHeaderExt
+        && !IsDescriptionItem(item)
         && item.Selectable;
 
     private ModTab SourceTabFor(TextMenu.Item item, ModTab fallback) =>
@@ -301,7 +301,7 @@ public sealed partial class MaterialModOptions {
 
     private void DetachMenu() {
         if (menu is null) return;
-        CloseCompositePopup(playSound: false);
+        CloseSubpage(playSound: false);
         if (menu.Scene is not null) menu.RemoveSelf();
         menu = null;
     }

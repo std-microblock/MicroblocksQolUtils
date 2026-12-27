@@ -70,28 +70,21 @@ public sealed partial class MaterialModOptions {
 
     private readonly record struct RowEntry(
         TextMenu.Item Item,
-        TextMenuExt.EaseInSubHeaderExt? Description
+        TextMenuExt.SubHeaderExt? Description
     );
 
     private readonly record struct RowPlacement(
         TextMenu.Item Item,
-        TextMenuExt.EaseInSubHeaderExt? Description,
+        TextMenuExt.SubHeaderExt? Description,
         MaterialRect Rect
     );
 
-    private readonly record struct CompositePlacement(
-        TextMenu.Item Container,
-        TextMenu.Item Item,
-        int Index,
-        MaterialRect Rect
-    );
-
-    private readonly record struct PopupDescriptionLayout(
-        TextMenuExt.EaseInSubHeaderExt Description,
-        List<string> Lines,
-        float Width,
-        float Height
-    );
+    private sealed class SubpageEntry(TextMenu.Item container) {
+        public TextMenu.Item Container { get; } = container;
+        public int Selection { get; set; } = -1;
+        public MaterialScrollController Scroll { get; } = new();
+        public TextEditBuffer Search { get; } = new("", SearchTextLimit);
+    }
 
     private enum CloseDestination {
         None,
@@ -102,7 +95,8 @@ public sealed partial class MaterialModOptions {
     private enum SearchTarget {
         None,
         Tabs,
-        Settings
+        Settings,
+        Subpage
     }
 
     private readonly record struct ModOptionsLayout(
@@ -138,5 +132,31 @@ public sealed partial class MaterialModOptions {
 
         public MaterialRect Tab(int index, float scrollOffset) =>
             MaterialSplitPageLayout.Tab(NavigationItems, index, scrollOffset);
+
+        public MaterialRect SubpageBack => new(
+            ContentHeader.X,
+            ContentHeader.Center.Y - 22f,
+            116f,
+            44f
+        );
+
+        public MaterialRect SubpageVariant => new(
+            ContentHeader.Right - 340f,
+            ContentHeader.Center.Y - 23f,
+            340f,
+            46f
+        );
+
+        public MaterialRect SubpageVariantArrow(bool left) {
+            MaterialRect control = SubpageVariant;
+            return new(left ? control.X : control.Right - 44f, control.Y, 44f, control.Height);
+        }
+
+        public MaterialRect SubpageSearch(bool hasVariant) => new(
+            hasVariant ? SubpageVariant.X - 16f - 300f : ContentHeader.Right - 300f,
+            ContentHeader.Center.Y - 23f,
+            300f,
+            46f
+        );
     }
 }
