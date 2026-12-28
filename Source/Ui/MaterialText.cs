@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using Microsoft.Xna.Framework;
 using Monocle;
 
@@ -21,6 +22,13 @@ internal static class MaterialText {
     }
 
     private static readonly Dictionary<string, ParsedText> parsedTexts = [];
+    private static bool emojiReflectionInitialized;
+    private static bool emojiReflectionFailed;
+    private static MethodInfo? emojiTryGet;
+    private static MethodInfo? emojiIsMonochrome;
+    private static MethodInfo? emojiIsInitialized;
+    private static MethodInfo? emojiAuto;
+    private static FieldInfo? emojiCharsField;
 
     public static void ClearCache() => parsedTexts.Clear();
 
@@ -250,17 +258,74 @@ internal static class MaterialText {
 
     private static bool TryResolveEmoji(string name, out EmojiGlyph glyph) {
         glyph = default;
-        if (name.Length == 0 || GFX.Gui is null) return false;
-        string key = "emoji/" + name;
-        if (GFX.Gui.Has(key)) {
-            glyph = new EmojiGlyph(GFX.Gui[key], false);
-            return true;
+        if (name.Length == 0) return false;
+        if (GFX.Gui is not null) {
+            string key = "emoji/" + name;
+            if (GFX.Gui.Has(key)) {
+                glyph = new EmojiGlyph(GFX.Gui[key], false);
+                return true;
+            }
+            string monochromeKey = key + ".m";
+            if (GFX.Gui.Has(monochromeKey)) {
+                glyph = new EmojiGlyph(GFX.Gui[monochromeKey], true);
+                return true;
+            }
         }
-        string monochromeKey = key + ".m";
-        if (GFX.Gui.Has(monochromeKey)) {
-            glyph = new EmojiGlyph(GFX.Gui[monochromeKey], true);
-            return true;
+        return TryResolveRegisteredEmoji(name, out glyph);
+    }
+
+    private static bool TryResolveRegisteredEmoji(string name, out EmojiGlyph glyph) {
+        glyph = default;
+        if (emojiReflectionFailed) return false;
+        InitializeEmojiReflection();
+        if (emojiReflectionFailed || emojiTryGet is null || emojiIsMonochrome is null) return false;
+        try {
+            if (emojiIsInitialized?.Invoke(null, null) is false && GFX.Gui is not null)
+                emojiAuto?.Invoke(null, null);
+            object?[] arguments = [name, '\0'];
+            if (emojiTryGet.Invoke(null, arguments) is not true || arguments[1] is not char code)
+                return false;
+            if (emojiCharsField?.GetValue(null) is not List<Monocle.PixelFontCharacter> chars)
+                return false;
+            for (int index = chars.Count - 1; index >= 0; index--) {
+                Monocle.PixelFontCharacter character = chars[index];
+                if (character.Character != code || character.Texture is null) continue;
+                bool monochrome = emojiIsMonochrome.Invoke(null, [code]) is true;
+                glyph = new EmojiGlyph(character.Texture, monochrome);
+                return true;
+            }
+            return false;
+        } catch (Exception exception) {
+            emojiReflectionFailed = true;
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/MaterialText");
+            return false;
         }
-        return false;
+    }
+
+    private static void InitializeEmojiReflection() {
+        if (emojiReflectionInitialized) return;
+        emojiReflectionInitialized = true;
+        try {
+            Type? emojiType = null;
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) {
+                emojiType = assembly.GetType("Celeste.Mod.Emoji", throwOnError: false);
+                if (emojiType is not null) break;
+            }
+            if (emojiType is null) {
+                emojiReflectionFailed = true;
+                return;
+            }
+            emojiTryGet = emojiType.GetMethod("TryGet", BindingFlags.Static | BindingFlags.Public);
+            emojiIsMonochrome = emojiType.GetMethod("IsMonochrome",
+                BindingFlags.Static | BindingFlags.Public);
+            emojiIsInitialized = emojiType.GetMethod("IsInitialized",
+                BindingFlags.Static | BindingFlags.Public);
+            emojiAuto = emojiType.GetMethod("Auto", BindingFlags.Static | BindingFlags.NonPublic);
+            emojiCharsField = emojiType.GetField("_Chars",
+                BindingFlags.Static | BindingFlags.NonPublic);
+        } catch (Exception exception) {
+            emojiReflectionFailed = true;
+            Logger.LogDetailed(exception, "MicroblocksQolUtils/MaterialText");
+        }
     }
 }
