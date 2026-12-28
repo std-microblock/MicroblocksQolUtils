@@ -395,6 +395,108 @@ CheckUiText(UiText.Format("  ", "回退") == "回退",
 
 Console.WriteLine($"UiText tests passed ({uiTextAssertions} assertions)");
 
+int helperAssertions = 0;
+void CheckHelper(bool condition, string message) {
+    helperAssertions++;
+    if (!condition) throw new Exception(message);
+}
+
+Action<bool> userExit = _ => { };
+FakeOptionString fakeOptionString = new();
+CheckHelper(OptionStringCallbacks.UnwrapExit(fakeOptionString.Navigate, typeof(FakeOptionString)) is null,
+    "the default navigation delegate should be ignored");
+FakeOptionString.ExitWrapper exitWrapper = new() { OnExit = userExit };
+Action<bool> wrappedExit = exitWrapper.Invoke;
+CheckHelper(ReferenceEquals(
+        OptionStringCallbacks.UnwrapExit(wrappedExit, typeof(FakeOptionString)), userExit),
+    "the user exit callback should be unwrapped from its closure");
+Action<bool> staticExit = static _ => { };
+CheckHelper(ReferenceEquals(
+        OptionStringCallbacks.UnwrapExit(staticExit, typeof(FakeOptionString)), staticExit),
+    "an untargeted user exit callback should be kept");
+CheckHelper(OptionStringCallbacks.UnwrapExit(null, typeof(FakeOptionString)) is null,
+    "a missing exit callback should stay null");
+
+FakeItem ownerItem = new();
+FakeItem firstItem = new() { Description = new FakeDescription { Title = "first" } };
+FakeItem blankItem = new() { Description = new FakeDescription { Title = "  " } };
+FakeItem secondItem = new() { Description = new FakeDescription { Title = "second" } };
+FakeItem nextOwnerItem = new();
+FakeItem thirdItem = new() { Description = new FakeDescription { Title = "third" } };
+List<FakeItem> candidateItems = [
+    ownerItem, firstItem, blankItem, secondItem, nextOwnerItem, thirdItem
+];
+List<FakeDescription> Follow(FakeItem target) => OptionDescriptionCandidates.Following(
+    candidateItems, target, item => item.Description, description => description.Title);
+CheckHelper(Follow(ownerItem).Select(description => description.Title)
+        .SequenceEqual(["first", "second"]),
+    "blank descriptions should be skipped and non-descriptions should stop the scan");
+CheckHelper(Follow(nextOwnerItem).Select(description => description.Title)
+        .SequenceEqual(["third"]),
+    "descriptions should attach only to the preceding owner");
+candidateItems.Insert(1, new FakeItem { Description = new FakeDescription { Title = "inserted" } });
+CheckHelper(Follow(ownerItem).Select(description => description.Title)
+        .SequenceEqual(["inserted", "first", "second"]),
+    "inserting a middle item should be visible to the next lookup");
+firstItem.Description = new FakeDescription { Title = "replaced" };
+CheckHelper(Follow(ownerItem).Select(description => description.Title)
+        .SequenceEqual(["inserted", "replaced", "second"]),
+    "replacing a middle item should be visible to the next lookup");
+
+FakeDescription regularDescription = new() { IsSticky = true };
+FakeDescription newRegularDescription = new() { IsSticky = true };
+FakeDescription warningDescription = new() { IsWarning = true };
+DescriptionVisibilityTracker<FakeDescription> tracker = new();
+bool Controlled(FakeDescription _) => true;
+bool IsWarning(FakeDescription description) => description.IsWarning;
+bool IsSticky(FakeDescription description) => description.IsSticky;
+bool FadeVisible(FakeDescription description) => description.FadeVisible;
+
+CheckHelper(!tracker.ShouldProbe(true, false, false, true, 1000),
+    "the first observation of a regular description should defer its probe");
+CheckHelper(tracker.ShouldProbe(true, false, false, true, 1016),
+    "the deferred regular description probe should run once");
+regularDescription.FadeVisible = true;
+tracker.Observe([regularDescription], false, probed: true, Controlled, IsWarning, IsSticky, FadeVisible);
+CheckHelper(ReferenceEquals(tracker.Sticky, regularDescription),
+    "the visible regular description should become sticky");
+regularDescription.FadeVisible = false;
+CheckHelper(!tracker.ShouldProbe(true, false, false, true, 5000),
+    "leaving a row should not probe regular descriptions again");
+tracker.Observe([regularDescription], false, probed: false, Controlled, IsWarning, IsSticky, FadeVisible);
+CheckHelper(ReferenceEquals(tracker.Sticky, regularDescription),
+    "the sticky description should survive OnLeave");
+regularDescription.FadeVisible = false;
+newRegularDescription.FadeVisible = true;
+tracker.Observe([regularDescription, newRegularDescription], true, probed: false,
+    Controlled, IsWarning, IsSticky, FadeVisible);
+CheckHelper(ReferenceEquals(tracker.Sticky, newRegularDescription),
+    "a visible description for the new value should replace sticky");
+
+tracker.Reset();
+CheckHelper(!tracker.ShouldProbe(true, false, true, false, 1000),
+    "warning probes should wait one frame before the first probe");
+CheckHelper(tracker.ShouldProbe(true, false, true, false, 1016),
+    "the deferred warning probe should run once");
+warningDescription.FadeVisible = true;
+tracker.Observe([warningDescription], false, probed: true, Controlled, IsWarning, IsSticky, FadeVisible);
+CheckHelper(tracker.Active.Contains(warningDescription),
+    "a visible warning should become active");
+CheckHelper(!tracker.ShouldProbe(true, false, true, false, 1515),
+    "warning probes should respect the probe interval");
+CheckHelper(tracker.ShouldProbe(true, false, true, false, 1516),
+    "warning probes should run after the interval");
+CheckHelper(!tracker.ShouldProbe(true, true, true, false, 10_000),
+    "the selected row should not be warning-probed");
+CheckHelper(!tracker.ShouldProbe(true, false, true, false, 2015),
+    "warning probes should throttle after a probe");
+warningDescription.FadeVisible = false;
+tracker.Observe([warningDescription], false, probed: true, Controlled, IsWarning, IsSticky, FadeVisible);
+CheckHelper(!tracker.Active.Contains(warningDescription),
+    "a hidden warning should be removed after a probe");
+
+Console.WriteLine($"Option helper tests passed ({helperAssertions} assertions)");
+
 enum TestMode {
     Off,
     On,
@@ -413,4 +515,24 @@ sealed class PropertyHolder {
     public PropertyInfo? EnumProperty;
     public PropertyInfo? IntProperty;
     public void Apply(int value) { }
+}
+
+sealed class FakeOptionString {
+    public void Navigate(bool value) { _ = value; }
+
+    public sealed class ExitWrapper {
+        public Action<bool>? OnExit;
+        public void Invoke(bool value) => OnExit?.Invoke(value);
+    }
+}
+
+sealed class FakeDescription {
+    public string Title = "";
+    public bool IsWarning;
+    public bool IsSticky;
+    public bool FadeVisible;
+}
+
+sealed class FakeItem {
+    public FakeDescription? Description;
 }

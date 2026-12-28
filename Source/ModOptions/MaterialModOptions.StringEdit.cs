@@ -1,4 +1,3 @@
-using System.Reflection;
 using Celeste.Mod.Core;
 using Celeste.Mod.UI;
 using Microsoft.Xna.Framework.Input;
@@ -254,8 +253,9 @@ public sealed partial class MaterialModOptions {
                 : TryGetLabel(item, out string itemLabel) ? itemLabel : "";
             string displayName = DisplayNameFromLabel(label, initial);
             Action<string>? apply = stringValueChangeField?.GetValue(optionString) as Action<string>;
-            Action<bool>? exit = ExtractStringExitCallback(
-                stringExitField?.GetValue(optionString) as Action<bool>);
+            Action<bool>? exit = OptionStringCallbacks.UnwrapExit(
+                stringExitField?.GetValue(optionString) as Action<bool>,
+                typeof(OuiModOptionString));
             string current = initial;
             int maxLength = optionString.MaxValueLength > 0
                 ? optionString.MaxValueLength
@@ -278,21 +278,6 @@ public sealed partial class MaterialModOptions {
         stringExitField?.SetValue(optionString, null);
         OpenStringEditor(entry, allowGameKeyboard: MInput.ControllerHasFocus);
         return true;
-    }
-
-    private static Action<bool>? ExtractStringExitCallback(Action<bool>? exit) {
-        if (exit is null) return null;
-        // The default Init<T> overload stores a navigation delegate that leaves for T.
-        if (exit.Method.DeclaringType == typeof(OuiModOptionString)) return null;
-        object? target = exit.Target;
-        if (target is null || target.GetType().DeclaringType != typeof(OuiModOptionString))
-            return exit;
-        foreach (FieldInfo field in target.GetType().GetFields(
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)) {
-            if (field.FieldType == typeof(Action<bool>)
-                && field.GetValue(target) is Action<bool> callback) return callback;
-        }
-        return null;
     }
 
     private static string DisplayNameFromLabel(string label, string value) {
