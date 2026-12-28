@@ -328,6 +328,76 @@ public sealed partial class MaterialModOptions {
         optionSubMenu.OnValueChange?.Invoke(optionSubMenu.MenuIndex);
     }
 
+    private List<SubpageFrameSnapshot>? CaptureSubpageFrames() {
+        if (subpageStack.Count == 0 || tabs.Count == 0) return null;
+        if (selectedTab < 0 || selectedTab >= tabs.Count) return null;
+        List<SubpageFrameSnapshot> frames = [];
+        IReadOnlyList<TextMenu.Item> parentItems = tabs[selectedTab].Items;
+        foreach (SubpageEntry entry in subpageStack) {
+            int containerIndex = IndexOf(parentItems, entry.Container);
+            if (containerIndex < 0) return null;
+            int? optionMenuIndex = entry.Container is TextMenuExt.OptionSubMenu optionSubMenu
+                ? optionSubMenu.MenuIndex
+                : null;
+            frames.Add(new SubpageFrameSnapshot(
+                containerIndex,
+                optionMenuIndex,
+                entry.Selection,
+                entry.Scroll.Offset,
+                entry.Search.Text));
+            parentItems = ContainerItems(entry.Container);
+        }
+        return frames;
+    }
+
+    private void RestoreSubpageFrames(List<SubpageFrameSnapshot> frames) {
+        if (frames.Count == 0 || tabs.Count == 0) return;
+        int tabIndex = Math.Clamp(selectedTab, 0, tabs.Count - 1);
+        List<TextMenu.Item> parentItems = tabs[tabIndex].Items;
+        foreach (SubpageFrameSnapshot frame in frames) {
+            if (frame.ContainerIndex < 0 || frame.ContainerIndex >= parentItems.Count) {
+                CloseSubpage(playSound: false);
+                return;
+            }
+            TextMenu.Item container = parentItems[frame.ContainerIndex];
+            if (!IsCompositeMenu(container)) {
+                CloseSubpage(playSound: false);
+                return;
+            }
+            if (container is TextMenuExt.OptionSubMenu optionSubMenu
+                && frame.OptionMenuIndex is int optionMenuIndex
+                && optionMenuIndex >= 0 && optionMenuIndex < optionSubMenu.Menus.Count
+                && optionSubMenu.MenuIndex != optionMenuIndex) {
+                optionSubMenu.MenuIndex = optionMenuIndex;
+                optionSubMenu.OnValueChange?.Invoke(optionMenuIndex);
+                optionSubMenu.OnPressed?.Invoke();
+            }
+            List<TextMenu.Item> items = ContainerItems(container);
+            SubpageEntry entry = new(container);
+            if (frame.SearchText.Length > 0) entry.Search.SetText(frame.SearchText);
+            entry.Selection = ValidateRestoredSelection(entry, items, frame.Selection);
+            SyncContainerSelection(entry);
+            ResetCompositeState(container);
+            entry.Scroll.Restore(frame.ScrollOffset);
+            subpageStack.Add(entry);
+            parentItems = items;
+        }
+        if (menu is not null) menu.Focused = false;
+        foreach (SubpageEntry entry in subpageStack) {
+            if (SelectedSubpageItem(entry) is { } selected) selected.OnEnter?.Invoke();
+        }
+    }
+
+    private static int ValidateRestoredSelection(SubpageEntry entry, List<TextMenu.Item> items,
+        int selection) {
+        if (selection < 0 && entry.Container is TextMenuExt.OptionSubMenu) return -1;
+        bool Selectable(TextMenu.Item item) =>
+            IsSubpageSelectable(item) && SubpageItemMatches(entry, item);
+        if (selection >= 0 && selection < items.Count && Selectable(items[selection]))
+            return selection;
+        return FindSelectableIndex(items, selection >= 0 ? selection + 1 : 0, Selectable);
+    }
+
     private void SelectSubpageItemByItem(SubpageEntry entry, TextMenu.Item item) {
         List<TextMenu.Item> items = ContainerItems(entry.Container);
         int index = IndexOf(items, item);

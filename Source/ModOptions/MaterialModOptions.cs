@@ -72,6 +72,7 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
     private readonly MaterialScrollViewport descriptionOverlayViewport = new("mqol-mod-options-description-overlay");
     private readonly MaterialMotionController motion = new();
     private readonly List<SubpageEntry> subpageStack = [];
+    private PendingReturn? pendingReturn;
 
     private TextMenu? menu;
     private Level? pauseLevel;
@@ -183,11 +184,16 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
         inputDelay = 0.18f;
         closeDestination = CloseDestination.None;
         saveStarted = false;
+        bool restoring = pendingReturn is { } pending && ReferenceEquals(pending.Source, from);
+        PendingReturn? returnState = restoring ? pendingReturn : null;
+        pendingReturn = null;
         CloseDescriptionOverlay(playSound: false);
         CloseSubpage(playSound: false);
         BuildMenu(inGame: false);
         AttachMenu();
-        RestoreTab(from is OuiModOptions.ISubmenu);
+        RestoreTab(restoring || from is OuiModOptions.ISubmenu);
+        if (returnState?.Frames is { Count: > 0 } frames)
+            RestoreSubpageFrames(frames);
         Audio.Play("event:/ui/main/whoosh_large_in");
         yield return null;
     }
@@ -199,6 +205,9 @@ public sealed partial class MaterialModOptions : Oui, IMaterialAcrylicPage, IMat
         CloseTextEntry();
         if (menu is not null) menu.Focused = false;
         SaveTabState();
+        pendingReturn = next is not null && next is not OuiMainMenu
+            ? new PendingReturn(next, CaptureSubpageFrames())
+            : null;
         for (float timer = 0f; timer < 0.16f; timer += Engine.RawDeltaTime) yield return null;
         yield return Everest.SaveSettings();
         DetachMenu();

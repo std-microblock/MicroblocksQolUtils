@@ -86,6 +86,19 @@ public sealed partial class MaterialModOptions {
         public TextEditBuffer Search { get; } = new("", SearchTextLimit);
     }
 
+    private sealed class PendingReturn(Oui source, List<SubpageFrameSnapshot>? frames) {
+        public Oui Source { get; } = source;
+        public List<SubpageFrameSnapshot>? Frames { get; } = frames;
+    }
+
+    private readonly record struct SubpageFrameSnapshot(
+        int ContainerIndex,
+        int? OptionMenuIndex,
+        int Selection,
+        float ScrollOffset,
+        string SearchText
+    );
+
     private sealed class DescriptionOverlayState(
         TextMenu.Item owner, TextMenuExt.SubHeaderExt description, List<string> lines) {
         public TextMenu.Item Owner { get; } = owner;
