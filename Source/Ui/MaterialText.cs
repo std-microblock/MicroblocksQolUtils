@@ -26,7 +26,6 @@ internal static class MaterialText {
     private static bool emojiReflectionFailed;
     private static MethodInfo? emojiTryGet;
     private static MethodInfo? emojiIsMonochrome;
-    private static MethodInfo? emojiIsInitialized;
     private static MethodInfo? emojiAuto;
     private static FieldInfo? emojiCharsField;
 
@@ -280,8 +279,7 @@ internal static class MaterialText {
         InitializeEmojiReflection();
         if (emojiReflectionFailed || emojiTryGet is null || emojiIsMonochrome is null) return false;
         try {
-            if (emojiIsInitialized?.Invoke(null, null) is false && GFX.Gui is not null)
-                emojiAuto?.Invoke(null, null);
+            if (GFX.Gui is not null) emojiAuto?.Invoke(null, null);
             object?[] arguments = [name, '\0'];
             if (emojiTryGet.Invoke(null, arguments) is not true || arguments[1] is not char code)
                 return false;
@@ -318,9 +316,8 @@ internal static class MaterialText {
             emojiTryGet = emojiType.GetMethod("TryGet", BindingFlags.Static | BindingFlags.Public);
             emojiIsMonochrome = emojiType.GetMethod("IsMonochrome",
                 BindingFlags.Static | BindingFlags.Public);
-            emojiIsInitialized = emojiType.GetMethod("IsInitialized",
-                BindingFlags.Static | BindingFlags.Public);
-            emojiAuto = emojiType.GetMethod("Auto", BindingFlags.Static | BindingFlags.NonPublic);
+            emojiAuto = emojiType.GetMethod("Auto",
+                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             emojiCharsField = emojiType.GetField("_Chars",
                 BindingFlags.Static | BindingFlags.NonPublic);
         } catch (Exception exception) {
