@@ -240,6 +240,8 @@ internal static partial class AudioEventReplayRenderer {
         double output = 0;
         RecordingClip? previous = null;
         List<AudioCommand> result = [];
+        string[] vcaPaths = source.Commands.Where(command => command.Operation == "vca")
+            .Select(command => command.EventPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (RecordingClip clip in clips) {
             ulong At(double time) => (ulong)Math.Round(Math.Max(0, time) * 1_000_000_000d);
             bool cut = previous is not null && (previous.Source != clip.Source
@@ -253,11 +255,19 @@ internal static partial class AudioEventReplayRenderer {
             AudioCommand? listener = source.Commands.LastOrDefault(command => command.Operation == "listener"
                 && RelativeSeconds(source, command.TimestampNanos) <= clip.StartSeconds);
             if (listener is not null) result.Add(listener with { TimestampNanos = At(output) });
+            // Mixer state (VCA gains) is global like the listener: start each clip at the
+            // value in effect there, then replay changes that fall inside the clip.
+            foreach (string path in vcaPaths) {
+                AudioCommand? vca = source.Commands.LastOrDefault(command => command.Operation == "vca"
+                    && string.Equals(command.EventPath, path, StringComparison.OrdinalIgnoreCase)
+                    && RelativeSeconds(source, command.TimestampNanos) <= clip.StartSeconds);
+                if (vca is not null) result.Add(vca with { TimestampNanos = At(output) });
+            }
             foreach (AudioCommand command in source.Commands) {
                 double time = RelativeSeconds(source, command.TimestampNanos);
                 if (time < clip.StartSeconds || time >= clip.StartSeconds + clip.DurationSeconds) continue;
                 ulong timestamp = At(output + time - clip.StartSeconds);
-                if (command.Operation == "listener") {
+                if (command.Operation is "listener" or "vca") {
                     result.Add(command with { TimestampNanos = timestamp });
                     continue;
                 }
@@ -295,6 +305,13 @@ internal static partial class AudioEventReplayRenderer {
         }
         if (command.Operation == "listener") {
             if (Unpack(command.Attributes) is { } listener) _ = studio.setListenerAttributes((int)command.Value.GetValueOrDefault(), listener);
+            return;
+        }
+        if (command.Operation == "vca") {
+            // Global mixer gain such as Celeste's music/SFX volume settings. An unknown
+            // VCA changes nothing in the live game either, so it is not a render failure.
+            if (studio.getVCA(command.EventPath, out FMOD.Studio.VCA vca) == FMOD.RESULT.OK)
+                _ = vca.setVolume(command.Value.GetValueOrDefault(1f));
             return;
         }
         if (AudioEventPaths.IsMusic(command.EventPath)

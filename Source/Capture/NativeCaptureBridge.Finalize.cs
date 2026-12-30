@@ -114,7 +114,8 @@ public static partial class NativeCaptureBridge {
             string musicSidecar = Path.ChangeExtension(sidecar, "bgmchunks");
             if (hasMusicJournal && !MusicEventReplayRenderer.RenderToSidecar(
                     musicJournal, musicSidecar, clips, renderContext.ReconstructBgm,
-                    progress => renderContext.ReportAudio(musicBase + progress * musicShare)))
+                    progress => renderContext.ReportAudio(musicBase + progress * musicShare),
+                    hasJournal ? journal : null))
                 throw new InvalidDataException("offline FMOD music rendering produced no samples");
             renderContext.EndAudio();
             return 0;

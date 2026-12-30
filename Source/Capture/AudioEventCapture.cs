@@ -13,6 +13,12 @@ internal static class AudioEventCapture {
     private static readonly HashSet<IntPtr> StartedByBinding = [];
     private static readonly object Gate = new();
     private static ulong nextId;
+    // VCA volume is global mixer state (Celeste's music/SFX volume settings), not an
+    // EventInstance command. The three VCAs in the vanilla Master Bank are seeded at
+    // recording start; any vca:/ set through Celeste or FMOD is journaled as it happens.
+    private static readonly string[] SeededVcaPaths = ["vca:/music", "vca:/gameplay_sfx", "vca:/ui_sfx"];
+    private static readonly Dictionary<string, float> VcaVolumes = new(StringComparer.OrdinalIgnoreCase);
+    [ThreadStatic] private static int managedVcaDepth;
     [ThreadStatic] internal static bool Suppress;
     internal static string? Failure { get; private set; }
     internal static void Load() {
@@ -30,6 +36,8 @@ internal static class AudioEventCapture {
             Hooks.Add(new Hook(typeof(FMOD.Studio.EventInstance).GetMethod("setPitch")!, (setPitchHook)setPitch));
             Hooks.Add(new Hook(typeof(FMOD.Studio.EventInstance).GetMethod("set3DAttributes")!, (set3DHook)set3D));
             Hooks.Add(new Hook(typeof(FMOD.Studio.System).GetMethod("setListenerAttributes")!, (listenerHook)listener));
+            Hooks.Add(new Hook(typeof(FMOD.Studio.VCA).GetMethod("setVolume")!, (vcaVolumeHook)vcaVolume));
+            Hooks.Add(new Hook(typeof(Audio).GetMethod("VCAVolume")!, (vcaVolumeApiHook)vcaVolumeApi));
             AddManagedHooks();
         } catch (Exception e) { Unload(); Failure = e.Message; }
     }
@@ -154,6 +162,7 @@ internal static class AudioEventCapture {
         lock (Gate) {
             Instances.Clear();
             ActiveStarts.Clear();
+            VcaVolumes.Clear();
         }
     }
     private static void Record(FMOD.Studio.EventInstance instance, string operation, string? parameter, float? value,
@@ -227,6 +236,54 @@ internal static class AudioEventCapture {
         if (Audio.System is { } system && system.isValid()
             && system.getListenerAttributes(0, out var attributes) == FMOD.RESULT.OK)
             journal.Accept(new(SdlFrameSource.ClockNanos(), 0, "", "listener", Value: 0, Attributes: Pack(attributes)));
+    }
+    /// <summary>VCA volume is global mixer state rather than an EventInstance command. The
+    /// vanilla Master Bank's VCAs are seeded at recording start and every later change is
+    /// journaled, so offline replay reproduces the volume the player actually heard.</summary>
+    internal static void SeedVca(AudioEventJournal journal) {
+        try {
+            FMOD.Studio.System? system = Audio.System;
+            if (system is null || !system.isValid()) return;
+            ulong now = SdlFrameSource.ClockNanos();
+            foreach (string path in SeededVcaPaths) {
+                if (system.getVCA(path, out var vca) != FMOD.RESULT.OK) continue;
+                if (vca.getVolume(out float volume, out _) != FMOD.RESULT.OK || !float.IsFinite(volume)) continue;
+                lock (Gate) VcaVolumes[path] = volume;
+                journal.Accept(new AudioCommand(now, 0, path, "vca", Value: volume, Bus: "vca"));
+            }
+        } catch (Exception e) { Failure ??= e.Message; }
+    }
+    private static void RecordVca(string path, float volume) {
+        if (Suppress || string.IsNullOrEmpty(path)
+            || !path.StartsWith("vca:/", StringComparison.OrdinalIgnoreCase) || !float.IsFinite(volume)) return;
+        try {
+            lock (Gate) {
+                // Sliders and mods may reapply the same value every update; only changes matter.
+                if (VcaVolumes.TryGetValue(path, out float previous) && previous == volume) return;
+                VcaVolumes[path] = volume;
+            }
+            AudioEventJournal.Publish(new AudioCommand(SdlFrameSource.ClockNanos(), 0, path, "vca",
+                Value: volume, Bus: "vca"));
+        } catch (Exception e) { Failure ??= e.Message; }
+    }
+    private delegate FMOD.RESULT vcaVolumeHook(vcaVolumeOrig orig, FMOD.Studio.VCA vca, float value);
+    private delegate FMOD.RESULT vcaVolumeOrig(FMOD.Studio.VCA vca, float value);
+    private static FMOD.RESULT vcaVolume(vcaVolumeOrig orig, FMOD.Studio.VCA vca, float value) {
+        FMOD.RESULT result = orig(vca, value);
+        // Audio.VCAVolume journals the same change with its path; never record it twice.
+        if (result == FMOD.RESULT.OK && managedVcaDepth == 0
+            && vca.getPath(out string path) == FMOD.RESULT.OK) RecordVca(path, value);
+        return result;
+    }
+    private delegate float vcaVolumeApiHook(vcaVolumeApiOrig orig, string path, float? volume);
+    private delegate float vcaVolumeApiOrig(string path, float? volume);
+    private static float vcaVolumeApi(vcaVolumeApiOrig orig, string path, float? volume) {
+        managedVcaDepth++;
+        try {
+            float current = orig(path, volume);
+            if (volume is float requested) RecordVca(path, requested);
+            return current;
+        } finally { managedVcaDepth--; }
     }
     private delegate FMOD.RESULT set3DOrig(FMOD.Studio.EventInstance instance, FMOD.Studio._3D_ATTRIBUTES attributes);
     private delegate FMOD.RESULT set3DHook(set3DOrig orig, FMOD.Studio.EventInstance instance, FMOD.Studio._3D_ATTRIBUTES attributes);

@@ -593,6 +593,46 @@ foreach(bool deepCutscene in new[]{false,true}) {
     Check(starts.Contains("event:/music/cassette/03_resort"), "the standalone cassette track was not replayed");
     Check(starts.Contains("snapshot:/music_mains_mute"), "the snapshot track was not replayed");
 }
+// VCA volume rows from the SFX command journal reach the music plan on the output clock.
+{
+    string directory = Path.Combine(root, "vca-journal");
+    Directory.CreateDirectory(directory);
+    string journal = Path.Combine(directory, "run.mkv.music.jsonl");
+    using (var writer = new StreamWriter(journal)) {
+        writer.WriteLine("{\"type\":\"header\",\"version\":1}");
+        writer.WriteLine("{\"type\":\"event\",\"time_nanos\":0,\"kind\":\"start\",\"track\":\"main\",\"event\":\"event:/music/lvl3/explore\",\"timeline_milliseconds\":0,\"paused\":false,\"playback_state\":\"PLAYING\",\"parameters\":{}}");
+        writer.WriteLine("{\"type\":\"end\",\"complete\":true}");
+    }
+    string sfx = Path.Combine(directory, "run.mkv.sfxevents");
+    using (var writer = new StreamWriter(sfx)) {
+        writer.WriteLine("{\"type\":\"header\",\"version\":2}");
+        writer.WriteLine("{\"type\":\"origin\",\"timestampNanos\":1000000000}");
+        void Vca(int sequence, double time, string path, float value) =>
+            writer.WriteLine($"{{\"type\":\"event\",\"sequence\":{sequence},\"TimestampNanos\":{1000000000L + (long)(time * 1e9)},\"InstanceId\":0,\"EventPath\":\"{path}\",\"Operation\":\"vca\",\"Parameter\":null,\"Value\":{value.ToString(System.Globalization.CultureInfo.InvariantCulture)},\"bus\":\"vca\",\"State\":null,\"Attributes\":null}}");
+        Vca(1, 0, "vca:/music", 0.8f);
+        Vca(2, 0.5, "vca:/music", 0.25f);
+        Vca(3, 3.0, "vca:/music", 0.5f);
+        writer.WriteLine("{\"type\":\"footer\",\"complete\":true,\"events\":3}");
+    }
+    // Clip 1 keeps source [0, 1): the seed 0.8 at output 0 and the 0.25 change at 0.5.
+    // Clip 2 jumps to source [4, 5): its seed is the value in effect there (0.5), at output 1.
+    var clips = new List<RecordingClip> {
+        new("run.mkv", 0, 1, "", 0),
+        new("run.mkv", 4, 1, "", 0)
+    };
+    var planned = MusicEventReplayRenderer.Plan(journal, clips, reconstruct: true, vcaJournalPath: sfx)
+        .Where(command => command.Operation == "vca").ToList();
+    Check(planned.Count == 3, $"expected 3 vca commands, got {planned.Count}");
+    Check(planned[0].EventPath == "vca:/music" && Math.Abs(planned[0].TimestampNanos / 1e9 - 0) < 1e-6
+        && Math.Abs((planned[0].Value ?? 0) - 0.8f) < 1e-6, "clip 1 did not start at its seeded VCA volume");
+    Check(Math.Abs(planned[1].TimestampNanos / 1e9 - 0.5) < 1e-6 && Math.Abs((planned[1].Value ?? 0) - 0.25f) < 1e-6,
+        "the in-clip VCA change was not replayed at its output time");
+    Check(Math.Abs(planned[2].TimestampNanos / 1e9 - 1) < 1e-6 && Math.Abs((planned[2].Value ?? 0) - 0.5f) < 1e-6,
+        "clip 2 did not take the VCA volume in effect at its source start");
+    Check(planned.All(command => command.Bus == "music"), "music VCA commands must target the music render");
+    Check(MusicEventReplayRenderer.Plan(journal, clips, reconstruct: true, vcaJournalPath: null)
+        .All(command => command.Operation != "vca"), "a missing VCA journal must not invent volumes");
+}
 // A stopped instance releases its track id so a reused native pointer starts a new one.
 {
     MusicTrackIds.Reset();

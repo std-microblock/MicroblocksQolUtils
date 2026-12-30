@@ -42,6 +42,7 @@ public sealed class NativeCaptureSession : IDisposable {
         if (audioEventJournal is not null) {
             AudioEventCapture.SeedListener(audioEventJournal);
             AudioEventCapture.SeedActive(audioEventJournal);
+            AudioEventCapture.SeedVca(audioEventJournal);
         }
         try {
             // New recordings are fully event-only. No FMOD PCM callback is attached;

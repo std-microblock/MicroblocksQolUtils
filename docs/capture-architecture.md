@@ -80,7 +80,7 @@ worker 完成 owned copy 后才归还 slot。普通读写竞争不再丢音频�
 ## 每个录制会话的文件
 
 - `run.mkv`：连续视频。
-- `run.mkv.sfxevents`：游戏音效及 UI 音效的 FMOD 事件命令；录制期间不保存 SFX PCM。
+- `run.mkv.sfxevents`：游戏音效及 UI 音效的 FMOD 事件命令；录制期间不保存 SFX PCM。全局混音状态（listener、VCA）也记在这里。
 - `run.mkv.music.jsonl`：music 事件和主/alt 状态；录制阶段没有 BGM PCM，最终化时临时生成 `.bgmchunks`。
 - `run.mkv.capture.json`：排空后的目标/实际输入 FPS、native/订阅/source pool 丢失统计；导出后保存在 MP4 的 `.timeline.json` 的 `captureReports` 中。
 
@@ -89,6 +89,13 @@ worker 完成 owned copy 后才归还 slot。普通读写竞争不再丢音频�
 不同 bus 的声道数可以不同；同一录制中采样率改变目前明确报错，不做隐式重采样。
 最终化时加载 Celeste 安装目录的 FMOD banks，在独立的同步 NRT Studio system 中重放 SFX 和 music 事件；
 SFX 按源视频片段裁切，music 按输出时间线连续重放，再交给 AAC 混音。临时的 `.sfxchunks` 和 `.bgmchunks` 只在最终化期间存在。
+
+VCA 音量是全局混音状态（Celeste 的 `Audio.MusicVolume` / `SfxVolume` 就是 `Audio.VCAVolume("vca:/music" | "vca:/gameplay_sfx" | "vca:/ui_sfx")`），
+不是 EventInstance 命令：`AudioEventCapture` 同时 hook `Audio.VCAVolume` 和 `FMOD.Studio.VCA.setVolume`（mod 直接调 FMOD 也观察得到，同一次变更只记一条），
+开录时把 `vca:/music`、`vca:/gameplay_sfx`、`vca:/ui_sfx` 的当前值作为 `vca` 行写进 `.sfxevents`，之后只在值变化时追加。
+两个离线渲染系统各自应用这些 `vca` 行（SFX 从 `.sfxevents` 本身、music 从同一个 `.sfxevents` 读），每个 clip 起点先取该源时刻生效的值，
+clip 内的变化按输出时间重放；未知 VCA 忽略，不当作导出失败。VCA 日志缺失时按默认 1.0 渲染（老素材兼容）。
+FMOD 的 bus 级状态（`Audio.BusPaused` / `BusMuted` / `BusStopAll`、`Audio.PauseMusic`）仍不记录。
 
 流式（streamed）音乐在 FMOD 的墙钟线程上预读/解码，而 NRT 渲染按块连续推进、快于墙钟。实测
 （本机 macOS，`04_cliffside` 300 s、`lvl3/explore` 40 s）远快于实时渲染时仅有的两个丢音点是**循环回卷**

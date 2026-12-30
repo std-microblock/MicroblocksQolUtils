@@ -79,6 +79,38 @@ internal static class AudioReplayTests {
         TestLongStream(studio, output);
         TestModBank(studio, output);
         TestSfx(studio, output);
+        TestVcaVolume(output);
+    }
+
+    private static void TestVcaVolume(string output) {
+        // VCA gain is global mixer state (Celeste's music/SFX volume settings). Without
+        // its journal rows the render is at the default gain and cannot match what the
+        // player heard; with them the mix must scale by exactly the recorded volume.
+        const string music = "event:/music/lvl1/main";
+        string Render(string name, AudioCommand[] commands) {
+            string sidecar = Path.Combine(output, name + ".bgmchunks");
+            Check(AudioEventReplayRenderer.RenderCommandsToSidecar(commands, sidecar, 3), "VCA render failed");
+            return sidecar;
+        }
+        AudioCommand Start() => new(0, 1, music, "start", Bus: "music");
+        float[] baseline = ReadSamples(Render("vca-default", [Start()]));
+        float[] quarter = ReadSamples(Render("vca-quarter",
+            [Start(), new(0, 0, "vca:/music", "vca", Value: 0.25f, Bus: "music")]));
+        double plain = Rms(baseline, 0.3, 1);
+        double scaled = Rms(quarter, 0.3, 1);
+        Console.WriteLine($"VCA 0.25 vs default RMS: {scaled:F6} / {plain:F6} = {scaled / plain:F3}");
+        Check(plain > 0.0001 && Math.Abs(scaled / plain - 0.25) < 0.02,
+            "VCA volume 0.25 did not scale the rendered music");
+        float[] halfway = ReadSamples(Render("vca-halfway", [
+            Start(),
+            new(0, 0, "vca:/music", "vca", Value: 1f, Bus: "music"),
+            new(1_500_000_000UL, 0, "vca:/music", "vca", Value: 0.25f, Bus: "music")
+        ]));
+        double before = Rms(halfway, 0.3, 0.8), after = Rms(halfway, 1.8, 0.8);
+        Console.WriteLine($"VCA mid-clip before/after: {before / Rms(baseline, 0.3, 0.8):F3} / {after / Rms(baseline, 1.8, 0.8):F3}");
+        Check(Math.Abs(before / Rms(baseline, 0.3, 0.8) - 1) < 0.02
+            && Math.Abs(after / Rms(baseline, 1.8, 0.8) - 0.25) < 0.02,
+            "A mid-clip VCA change was not applied at its output time");
     }
 
     private static void TestStreamPrime(FMOD.Studio.System studio, string output) {

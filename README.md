@@ -152,6 +152,7 @@ Windows 下，关注的玩家换房间且 Celeste 不在前台时，会发送系
 - FMOD gameplay_sfx、ui_sfx 和 music 只记录事件命令（事件路径、实例、时间、参数、位置和生命周期），
   写入 `.sfxevents` 与 `.music.jsonl`；录制期间完全不保存音频 PCM。
   最终化时用 Celeste 的 FMOD bank 在离线 NRT 系统中重放两类事件：SFX 的触发跟随保留的视频片段，单次音效的尾音跨剪辑点继续播放，music 按输出时间线连续生成，再混音。
+  游戏内的音量设置（`vca:/music`、`vca:/gameplay_sfx`、`vca:/ui_sfx`）也随 `.sfxevents` 记录并在重放时应用，导出音量与当时听到的一致。
   因此 `.working` 里的 MKV 是无音轨的中间文件；
   应播放 `full` 或 `deaths` 目录下完成最终化的 MP4。
 - BGM 可以直接使用捕获的游戏混音，也可以使用 SfxOnlyWithPostMix：

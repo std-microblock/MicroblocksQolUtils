@@ -16,6 +16,7 @@
     <Compile Include="../../Source/Recorder/RecordingPending.cs" Link="RecordingPending.cs" />
     <Compile Include="../../Source/Recorder/RecordingFreezeMarkers.cs" Link="RecordingFreezeMarkers.cs" />
     <Compile Include="../../Source/Capture/JournalLineReader.cs" Link="JournalLineReader.cs" />
+    <Compile Include="../../Source/Capture/AudioEventSource.cs" Link="AudioEventSource.cs" />
     <Compile Include="../../Source/Capture/MusicEventReplayRenderer.cs" Link="MusicEventReplayRenderer.cs" />
     <Compile Include="../../Source/Capture/MusicTrackIds.cs" Link="MusicTrackIds.cs" />
   </ItemGroup>

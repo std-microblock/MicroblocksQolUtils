@@ -17,16 +17,39 @@ internal static class MusicEventReplayRenderer {
     }
 
     internal static bool RenderToSidecar(string journalPath, string sidecarPath,
-        IReadOnlyList<RecordingClip> clips, bool reconstruct, Action<double>? progress = null) {
+        IReadOnlyList<RecordingClip> clips, bool reconstruct, Action<double>? progress = null,
+        string? vcaJournalPath = null) {
         if (clips.Count == 0) return false;
-        List<AudioCommand> commands = Plan(journalPath, clips, reconstruct);
+        List<AudioCommand> commands = Plan(journalPath, clips, reconstruct, vcaJournalPath);
         return AudioEventReplayRenderer.RenderCommandsToSidecar(commands, sidecarPath,
             clips.Sum(clip => clip.DurationSeconds), progress);
     }
 
     internal static List<AudioCommand> Plan(string journalPath,
-        IReadOnlyList<RecordingClip> clips, bool reconstruct) =>
-        BuildCommands(Read(journalPath), clips, reconstruct);
+        IReadOnlyList<RecordingClip> clips, bool reconstruct, string? vcaJournalPath = null) =>
+        BuildCommands(Read(journalPath), clips, reconstruct, ReadVca(vcaJournalPath));
+
+    /// <summary>VCA volume changes are recorded in the SFX command journal (global mixer
+    /// state like the listener). The music render runs in its own Studio system, so it
+    /// reads the same rows to apply vca:/music; a missing or broken journal only means the
+    /// music keeps the default gain, never a failed export.</summary>
+    private static List<AudioCommand> ReadVca(string? path) {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return [];
+        try {
+            AudioEventSource source = AudioEventSource.Read(path);
+            ulong origin = source.OriginNanos;
+            return source.Commands.Where(command => command.Operation == "vca"
+                    && command.Value is float value && float.IsFinite(value)
+                    && command.EventPath.StartsWith("vca:/", StringComparison.OrdinalIgnoreCase))
+                .Select(command => command with {
+                    TimestampNanos = command.TimestampNanos <= origin ? 0 : command.TimestampNanos - origin
+                }).ToList();
+        } catch (Exception exception) {
+            Logger.Log(LogLevel.Warn, "MicroblocksQolUtils/Recorder/EventReplay",
+                $"Ignoring VCA volumes from {Path.GetFileName(path)}: {exception.Message}");
+            return [];
+        }
+    }
 
     private static List<Row> Read(string path) {
         List<Row> rows = [];
@@ -84,20 +107,33 @@ internal static class MusicEventReplayRenderer {
     }
 
     private static List<AudioCommand> BuildCommands(List<Row> rows,
-        IReadOnlyList<RecordingClip> clips, bool reconstruct) {
+        IReadOnlyList<RecordingClip> clips, bool reconstruct, IReadOnlyList<AudioCommand>? vca = null) {
         List<AudioCommand> result = [];
         Dictionary<string, TrackState> tracks = new(StringComparer.Ordinal);
         ulong nextId = 1_000_000;
         double output = 0;
+        vca ??= [];
         // Carry every track the journal holds, including standalone music and snapshots.
         string[] trackNames = rows.Select(row => row.Track)
             .Concat(["main", "alt"]).Distinct().ToArray();
+        string[] vcaPaths = vca.Select(command => command.EventPath)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         foreach (RecordingClip clip in clips) {
             double start = clip.StartSeconds, end = start + clip.DurationSeconds;
             // Only main/alt follow the room phase; other tracks restart on their own rows.
             bool clipFollowsVideo = !reconstruct || clip.BgmFollowsVideo;
             // A short clip must not spread its seam ramp past its own end.
             double seam = Math.Min(SeamRampSeconds, clip.DurationSeconds);
+            foreach (string path in vcaPaths) {
+                AudioCommand? initial = vca.LastOrDefault(command =>
+                    string.Equals(command.EventPath, path, StringComparison.OrdinalIgnoreCase)
+                    && command.TimestampNanos / 1_000_000_000d <= start);
+                if (initial is not null) result.Add(VcaCommand(initial, output));
+            }
+            foreach (AudioCommand change in vca) {
+                double time = change.TimestampNanos / 1_000_000_000d;
+                if (time > start && time < end) result.Add(VcaCommand(change, output + time - start));
+            }
             foreach (string track in trackNames) {
                 bool forceSync = clipFollowsVideo && track is "main" or "alt";
                 TrackState state = tracks.GetValueOrDefault(track) ?? new();
@@ -235,6 +271,10 @@ internal static class MusicEventReplayRenderer {
         result.Add(Command(output, state.Id, state.Event, "stop", state));
         state.Event = ""; state.Id = 0;
     }
+
+    private static AudioCommand VcaCommand(AudioCommand change, double output) =>
+        new((ulong)Math.Max(0, output * 1_000_000_000d), 0, change.EventPath, "vca",
+            Value: change.Value, Bus: "music");
 
     private static AudioCommand Command(double seconds, ulong id, string path, string operation,
         TrackState state, int? timeline = null, bool? paused = null, string? parameter = null,
